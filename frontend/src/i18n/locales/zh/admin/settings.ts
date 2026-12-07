@@ -7,6 +7,7 @@ export default {
       description: '管理注册、邮箱验证、默认值和 SMTP 设置',
       tabs: {
         general: '通用设置',
+        appearance: '外观',
         agreement: '登录条款',
         features: '功能开关',
         security: '安全与认证',
@@ -403,6 +404,18 @@ export default {
         redirectUrlHint: '需与 Connect.Linux.Do 中配置的回调地址一致（必须是 http(s) 完整 URL）',
         quickSetCopy: '使用当前站点生成并复制',
         redirectUrlSetAndCopied: '已使用当前站点生成回调地址并复制到剪贴板'
+      },
+      qqConnect: {
+        title: 'QQ 互联',
+        description: '配置腾讯 QQ 互联网站登录与账号绑定。首次注册需验证邮箱；关闭注册时仅允许绑定已有账号。',
+        searchKeywords: 'QQ 登录 腾讯 QQ 互联 AppID AppKey 应用 ID 应用密钥 回调地址',
+        enable: '启用 QQ 登录',
+        appId: '应用 ID（App ID）',
+        appKey: '应用密钥（App Key）',
+        appKeyConfigured: '已配置',
+        appKeyHint: '留空以保留现有应用密钥。',
+        redirectUrl: '回调地址',
+        redirectUrlHint: '请在 QQ 互联中登记此回调地址：{url}',
       },
       dingtalk: {
         title: '钉钉登录',

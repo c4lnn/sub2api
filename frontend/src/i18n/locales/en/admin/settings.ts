@@ -7,6 +7,7 @@ export default {
       description: 'Manage registration, email verification, default values, and SMTP settings',
       tabs: {
         general: 'General',
+        appearance: 'Appearance',
         agreement: 'Agreement',
         features: 'Feature Switches',
         security: 'Security',
@@ -405,6 +406,18 @@ export default {
           'Must match the redirect URL configured in Connect.Linux.Do (must be an absolute http(s) URL)',
         quickSetCopy: 'Generate & Copy (current site)',
         redirectUrlSetAndCopied: 'Redirect URL generated and copied to clipboard'
+      },
+      qqConnect: {
+        title: 'QQ Connect',
+        description: 'Configure Tencent QQ Connect sign-in and account linking. New accounts require email verification; when registration is closed, users can only link an existing account.',
+        searchKeywords: 'QQ login Tencent QQ Connect AppID AppKey App ID App Key callback redirect URL',
+        enable: 'Enable QQ sign-in',
+        appId: 'App ID',
+        appKey: 'App Key',
+        appKeyConfigured: 'Configured',
+        appKeyHint: 'Leave blank to keep the existing App Key.',
+        redirectUrl: 'Redirect URL',
+        redirectUrlHint: 'Register this callback URL in QQ Connect: {url}',
       },
       dingtalk: {
         title: 'DingTalk Login',
