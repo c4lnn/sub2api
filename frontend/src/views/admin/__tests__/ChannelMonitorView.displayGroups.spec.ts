@@ -1,6 +1,7 @@
 import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as VueI18n from 'vue-i18n'
 import type { ChannelMonitor, ListParams, ListResponse, MonitorDisplayGroup } from '@/api/admin/channelMonitor'
@@ -58,7 +59,7 @@ let wrapper: VueWrapper
 let rows: ChannelMonitor[]
 let groups: MonitorDisplayGroup[]
 function render() {
-  wrapper = mount(ChannelMonitorView, { global: { stubs: {
+  wrapper = mount(ChannelMonitorView, { global: { plugins: [createPinia()], stubs: {
     AppLayout: { template: '<main><slot /></main>' },
     TablePageLayout: { template: '<section><slot name="filters" /><slot name="table" /><slot name="pagination" /></section>' },
     BaseDialog: Dialog, ConfirmDialog: Confirm, MonitorTemplateManagerDialog: true,

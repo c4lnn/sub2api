@@ -96,6 +96,28 @@
         </div>
       </div>
 
+      <div v-if="supportsStreamProbe && usesProbePart" class="flex items-start gap-3 rounded-lg border border-gray-200 p-3 dark:border-dark-600">
+        <input
+          id="monitor-stream-probe"
+          v-model="form.stream"
+          data-testid="monitor-stream-probe"
+          type="checkbox"
+          class="mt-0.5 h-4 w-4"
+        />
+        <div>
+          <label for="monitor-stream-probe" class="inline-flex items-center gap-1.5 text-sm font-medium text-gray-900 dark:text-white">
+            {{ t('admin.channelMonitor.form.streamProbe') }}
+            <NewFeatureBadge
+              :notice-id="NEW_FEATURE_NOTICES.channelMonitorStreamProbe"
+              :user-id="auth.user?.id"
+            />
+          </label>
+          <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+            {{ t('admin.channelMonitor.form.streamProbeHint') }}
+          </p>
+        </div>
+      </div>
+
       <div v-if="usesProbePart">
         <label class="input-label">{{ t('admin.channelMonitor.form.endpoint') }} <span class="text-red-500">*</span></label>
         <div class="flex gap-2">
@@ -249,6 +271,9 @@ import type { ChannelMonitorTemplate } from '@/api/admin/channelMonitorTemplate'
 import type { ApiKey } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Toggle from '@/components/common/Toggle.vue'
+import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
+import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
+import { useAuthStore } from '@/stores/auth'
 import Select from '@/components/common/Select.vue'
 import ModelTagInput from '@/components/admin/channel/ModelTagInput.vue'
 import { getPlatformTextClass } from '@/components/admin/channel/types'
@@ -267,6 +292,7 @@ import {
   PROVIDER_DEEPSEEK,
   PROVIDER_MINIMAX,
   PROVIDER_OPENCODE_GO,
+  PROVIDER_OLLAMA_CLOUD,
   API_MODE_CHAT_COMPLETIONS,
   API_MODE_RESPONSES,
   CHECK_MODE_PROBE,
@@ -279,6 +305,7 @@ import {
   DEFAULT_DEEPSEEK_ENDPOINT,
   DEFAULT_MINIMAX_ENDPOINT,
   DEFAULT_OPENCODE_GO_ENDPOINT,
+  DEFAULT_OLLAMA_CLOUD_ENDPOINT,
   DEFAULT_INTERVAL_SECONDS,
 } from '@/constants/channelMonitor'
 
@@ -295,6 +322,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const auth = useAuthStore()
 const { providerPickerClass } = useChannelMonitorFormat()
 
 // System-configured default interval for new monitors. Falls back to the static
@@ -320,6 +348,7 @@ interface MonitorForm {
   name: string
   provider: Provider
   api_mode: APIMode
+  stream: boolean
   check_mode: CheckMode
   account_id: number | null
   endpoint: string
@@ -340,6 +369,7 @@ const form = reactive<MonitorForm>({
   name: '',
   provider: PROVIDER_ANTHROPIC,
   api_mode: API_MODE_CHAT_COMPLETIONS,
+  stream: false,
   check_mode: CHECK_MODE_PROBE,
   account_id: null,
   endpoint: '',
@@ -358,6 +388,10 @@ const form = reactive<MonitorForm>({
 // quota / quota_probe 需要关联账号；probe / quota_probe 需要探活字段。
 const usesQuotaMode = computed(() => form.check_mode !== CHECK_MODE_PROBE)
 const usesProbePart = computed(() => form.check_mode !== CHECK_MODE_QUOTA)
+const supportsStreamProbe = computed(() =>
+  [PROVIDER_OPENAI, PROVIDER_GROK, PROVIDER_KIMI, PROVIDER_ZHIPU, PROVIDER_DEEPSEEK, PROVIDER_MINIMAX, PROVIDER_OLLAMA_CLOUD]
+    .some(provider => provider === form.provider)
+)
 
 // jitter 上限与后端校验一致：interval - jitter 不得低于最小检测间隔 15 秒。
 const maxJitterSeconds = computed<number>(() => Math.max(0, (form.interval_seconds || 0) - 15))
@@ -475,6 +509,7 @@ const providerOptions = computed<ProviderOption[]>(() => [
   { value: PROVIDER_DEEPSEEK, label: t('monitorCommon.providers.deepseek') },
   { value: PROVIDER_MINIMAX, label: t('monitorCommon.providers.minimax') },
   { value: PROVIDER_OPENCODE_GO, label: t('monitorCommon.providers.opencode_go') },
+  { value: PROVIDER_OLLAMA_CLOUD, label: t('monitorCommon.providers.ollama_cloud') },
 ])
 
 // 国产 provider 预填的官方 endpoint（仅探活侧；配额模式 endpoint 可留空）。
@@ -484,6 +519,7 @@ const PROVIDER_DEFAULT_ENDPOINTS: Partial<Record<Provider, string>> = {
   [PROVIDER_DEEPSEEK]: DEFAULT_DEEPSEEK_ENDPOINT,
   [PROVIDER_MINIMAX]: DEFAULT_MINIMAX_ENDPOINT,
   [PROVIDER_OPENCODE_GO]: DEFAULT_OPENCODE_GO_ENDPOINT,
+  [PROVIDER_OLLAMA_CLOUD]: DEFAULT_OLLAMA_CLOUD_ENDPOINT,
 }
 
 interface CheckModeOption {
@@ -724,6 +760,7 @@ function resetForm() {
   form.name = ''
   form.provider = PROVIDER_ANTHROPIC
   form.api_mode = API_MODE_CHAT_COMPLETIONS
+  form.stream = false
   form.check_mode = CHECK_MODE_PROBE
   form.account_id = null
   pinnedAccount.value = null
@@ -747,6 +784,7 @@ function loadFromMonitor(m: ChannelMonitor) {
   form.name = m.name
   form.provider = m.provider
   form.api_mode = normalizeAPIMode(m.api_mode)
+  form.stream = m.stream === true
   form.check_mode = m.check_mode || CHECK_MODE_PROBE
   form.account_id = m.account_id ?? null
   form.endpoint = m.endpoint
@@ -815,6 +853,7 @@ function buildPayload(): CreateParams {
     name: form.name.trim(),
     provider: form.provider,
     api_mode: form.provider === PROVIDER_OPENAI ? form.api_mode : API_MODE_CHAT_COMPLETIONS,
+    stream: usesProbePart.value && supportsStreamProbe.value && form.stream,
     check_mode: form.check_mode,
     account_id: usesQuotaMode.value ? form.account_id : null,
     endpoint: usesProbePart.value ? form.endpoint.trim() : '',

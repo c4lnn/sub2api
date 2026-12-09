@@ -96,7 +96,9 @@ func TestChannelMonitorDisplayGroupUpgradePreservesLegacyData(t *testing.T) {
 	require.Zero(t, count, "不从旧标签自动建正式组")
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM channel_monitors WHERE display_group_id IS NULL AND sort_order=0`).Scan(&count))
 	require.Equal(t, len(ids), count)
-	require.Equal(t, columnsBefore, snapshot(`SELECT jsonb_agg(jsonb_build_array(column_name,data_type,is_nullable,column_default) ORDER BY ordinal_position)::text FROM information_schema.columns WHERE table_schema='public' AND table_name='channel_monitors' AND column_name NOT IN ('display_group_id','sort_order')`))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM channel_monitors WHERE stream = FALSE`).Scan(&count))
+	require.Equal(t, len(ids), count, "存量监控升级后默认关闭流式探活")
+	require.Equal(t, columnsBefore, snapshot(`SELECT jsonb_agg(jsonb_build_array(column_name,data_type,is_nullable,column_default) ORDER BY ordinal_position)::text FROM information_schema.columns WHERE table_schema='public' AND table_name='channel_monitors' AND column_name NOT IN ('display_group_id','sort_order','stream')`))
 	require.Equal(t, indexesBefore, snapshot(`SELECT jsonb_agg(indexdef ORDER BY indexname)::text FROM pg_indexes WHERE schemaname='public' AND tablename='channel_monitors' AND indexname <> 'idx_channel_monitors_display_group_sort'`))
 	for table, rows := range legacyRows {
 		require.JSONEq(t, before[table], rows(), "迁移改写了 %s 的旧数据", table)
