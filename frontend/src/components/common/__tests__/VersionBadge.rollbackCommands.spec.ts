@@ -4,16 +4,23 @@ import { createI18n } from 'vue-i18n'
 import { describe, expect, it, vi } from 'vitest'
 import VersionBadge from '../VersionBadge.vue'
 import { useAppStore, useAuthStore } from '@/stores'
-import { getRollbackVersions } from '@/api/admin/system'
+import { getRollbackVersions, getVersion } from '@/api/admin/system'
 import type * as SystemAPI from '@/api/admin/system'
 
 vi.mock('@/api/admin/system', async (importOriginal) => ({
   ...await importOriginal<typeof SystemAPI>(),
   getRollbackVersions: vi.fn(),
+  getVersion: vi.fn(),
 }))
 
 describe('VersionBadge manual rollback commands', () => {
   it('renders fork-specific script and GHCR commands for the selected release', async () => {
+    vi.mocked(getVersion).mockResolvedValue({
+      version: '2026.11.17',
+      operation: '',
+      in_progress: false,
+      restart_required: false,
+    })
     vi.mocked(getRollbackVersions).mockResolvedValue({
       versions: [{ version: '2026.11.16', published_at: '2026-11-16T00:00:00Z', html_url: 'https://github.com/c4lnn/sub2api/releases/tag/v2026.11.16' }],
     })
