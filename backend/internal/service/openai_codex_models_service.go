@@ -582,6 +582,12 @@ func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescr
 		}
 	}
 
+	if openai.GPT63ModelID(modelID) != "" {
+		descriptor.DisplayName = "GPT-6.3 Astra"
+		descriptor.ContextWindow = 1_050_000
+		descriptor.MaxContextWindow = 1_050_000
+	}
+
 	if openai.IsGPT61SolModelSpelling(modelID) {
 		if err := json.Unmarshal(openai.CodexGPT61SolMetadata, &descriptor); err != nil {
 			panic(err)
@@ -3003,6 +3009,11 @@ func buildCodexModelsManifestURL(endpoint string, appendModelsPath bool, clientV
 		if err != nil {
 			return nil, err
 		}
+		// API-key providers may expose a richer Codex catalog through the
+		// OpenAI-compatible models route when the client opts into the Codex
+		// representation. Keep this negotiation scoped to custom/API-key
+		// upstreams; the official OAuth endpoint already has native semantics.
+		query.Set("format", "codex")
 	}
 	query.Set("client_version", clientVersion)
 	requestURL.RawQuery = query.Encode()
