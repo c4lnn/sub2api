@@ -153,16 +153,20 @@ func (r *qualityRecentPlanRepo) ListByAccountID(context.Context, int64) ([]*Sche
 
 func TestQuality5xxDoesNotSkipRecentlyCompletedPlan(t *testing.T) {
 	plan := pelicanPlan()
-	recent, future := time.Now(), time.Now().Add(time.Hour)
+	recent := time.Now().Truncate(time.Millisecond)
+	observed, future := recent.Add(time.Millisecond), recent.Add(time.Hour)
 	plan.LastRunAt, plan.NextRunAt = &recent, &future
 	plan.PelicanConfig = stateProbePlanConfig()
 	plan.PelicanConfig.Quality = &QualityPolicy{Action: "disable_scheduling", TriggerOnUpstream5xx: true}
 	plans, results := &qualityRecentPlanRepo{plan: plan}, &pelicanResults{}
-	runner := &ScheduledTestRunnerService{planRepo: plans, scheduledSvc: NewScheduledTestService(plans, results)}
+	limiter, _ := qualitySignalTestLimiter(t)
+	require.NoError(t, limiter.qualityTrigger.queue.Enqueue(context.Background(), plan.AccountID, observed))
+	runner := &ScheduledTestRunnerService{planRepo: plans, scheduledSvc: NewScheduledTestService(plans, results), qualityTrigger: limiter.qualityTrigger}
 	runner.runPelican = func(context.Context, int64, string, *PelicanTestConfig) (*ScheduledTestResult, error) {
 		return &ScheduledTestResult{Status: "success", QualityJudgment: &QualityJudgment{Verdict: "correct"}}, nil
 	}
-	require.NoError(t, runner.runQualityTriggeredAccount(context.Background(), plan.AccountID, time.Now()))
+	require.NoError(t, runner.runQualityTriggeredAccount(context.Background(), plan.AccountID, observed))
+	require.Equal(t, 1, plans.outcomes)
 	require.Len(t, results.results, 1)
 	require.True(t, future.Equal(plans.next), "event test must keep the future cron")
 }

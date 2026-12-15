@@ -318,7 +318,7 @@ import { useAuthStore } from '@/stores/auth'
 import { currentPelicanQuestionRound, preparePelicanQuestionRound } from '@/utils/pelicanQuestionRound'
 import { buildApiUrl } from '@/api/client'
 import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
-import { getAvailableModels, getModelReasoning, probeOpenAICodexState, type OpenAICodexStateProbeResult, type OpenAICodexStateVerdict } from '@/api/admin/accounts'
+import { getAvailableModels, getModelReasoning, probeOpenAICodexState, type OpenAICodexStateProbeResult } from '@/api/admin/accounts'
 import type { Account, AccountListItem, PelicanQuestion, PelicanTestConfig, ScheduledTestResult } from '@/types'
 import ScheduledTestsPanel from './ScheduledTestsPanel.vue'
 import PelicanRecordsDashboard from './PelicanRecordsDashboard.vue'
@@ -490,13 +490,15 @@ function selectMode(mode: TestMode) {
   testMode.value = mode
 }
 
-function verdictLabel(verdict: OpenAICodexStateVerdict) {
+function verdictLabel(verdict: StateProbeVerdict) {
+  if (verdict === 'overload') return t('admin.accounts.pelicanTest.probe.verdictOverload')
   if (verdict === 'healthy') return t('admin.accounts.pelicanTest.probe.verdictHealthy')
   if (verdict === 'degraded') return t('admin.accounts.pelicanTest.probe.verdictDegraded')
   return t('admin.accounts.pelicanTest.probe.verdictInconclusive')
 }
 
-function verdictStyle(verdict: OpenAICodexStateVerdict) {
+function verdictStyle(verdict: StateProbeVerdict) {
+  if (verdict === 'overload') return { badge: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300', border: 'border-amber-300 dark:border-amber-700' }
   if (verdict === 'healthy') return { badge: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300', border: 'border-emerald-300 dark:border-emerald-700' }
   if (verdict === 'degraded') return { badge: 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300', border: 'border-red-300 dark:border-red-700' }
   return { badge: 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300', border: 'border-gray-300 dark:border-dark-500' }

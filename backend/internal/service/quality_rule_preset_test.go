@@ -21,6 +21,9 @@ func TestQualityPresetSavesOnlyReusableConfiguration(t *testing.T) {
 	svc := ProvideScheduledTestService(nil, nil, repo, nil)
 	input := presetInput()
 	input.Name = "  Saved template  "
+	minutes := 17
+	input.PelicanConfig.Quality.RetestRestMinutes = 2880
+	input.PelicanConfig.Quality.OverloadRetestMinutes = &minutes
 	input.ID = 99
 	input.PelicanConfig.RuleName = "Source rule"
 	input.PelicanConfig.ModelID = "result-only"
@@ -48,6 +51,8 @@ func TestQualityPresetSavesOnlyReusableConfiguration(t *testing.T) {
 	listed, err := svc.ListQualityPresets(context.Background())
 	require.NoError(t, err)
 	require.Len(t, listed, 1)
+	require.Equal(t, 2880, listed[0].PelicanConfig.Quality.RetestRestMinutes)
+	require.Equal(t, 17, listed[0].PelicanConfig.Quality.OverloadRetestIntervalMinutes())
 }
 
 func TestQualityPresetValidatesNameAndPlanConfiguration(t *testing.T) {
@@ -133,6 +138,8 @@ func TestQualityTemplateCompletePolicyWhitelistAndDependencies(t *testing.T) {
 			q.RemoveGroupIDs = []int64{21}
 			q.RemoveModels = []string{"test-model"}
 			q.RecoveryConcurrency = 9
+			minutes := 17
+			q.OverloadRetestMinutes = &minutes
 			q.TriggerOnUpstream5xx = true
 			q.Judge = &QualityJudgeConfig{Kind: "jev", Prompt: "Grade", GroupID: 0}
 			if action == QualityActionEnableBPS {
@@ -149,6 +156,10 @@ func TestQualityTemplateCompletePolicyWhitelistAndDependencies(t *testing.T) {
 			require.NoError(t, err)
 			cfg := saved.PelicanConfig
 			require.Equal(t, action, cfg.Quality.Action)
+			if action != "disable_scheduling" {
+				require.Nil(t, cfg.Quality.OverloadRetestMinutes)
+				require.Zero(t, cfg.Quality.OverloadRetestIntervalMinutes())
+			}
 			require.Empty(t, cfg.TriggerSource)
 			require.Nil(t, cfg.QualityModelOutcomes)
 			require.Equal(t, action != "observe_only", cfg.Quality.AutoRestore)

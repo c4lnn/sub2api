@@ -53,6 +53,7 @@ type ScheduledTestPlan struct {
 	QualityModelActions      map[string]string         `json:"-"`
 	QualityModelOutcomes     map[string]string         `json:"-"`
 	Quality5xxEpisode        int64                     `json:"-"`
+	StateProbeRetestModel    string                    `json:"-"`
 	TriggerSource            string                    `json:"-"`
 	TriggerObservedAt        *time.Time                `json:"-"`
 	AccountName              string                    `json:"account_name,omitempty"`

@@ -204,10 +204,20 @@
           <label v-if="form.pelican_config.quality.action === 'remove_models'" class="block space-y-1 pl-6"><span>{{ t('qualityOps.removeModelsInput') }}</span><input :value="removeModelsInput" class="input" data-testid="quality-remove-models-input" placeholder="gpt-6-astra, gpt-5.6-sol" @input="updateRemoveModelsInput" /><span class="block text-xs text-gray-500">{{ t('qualityOps.cooldownRecoveryHint') }}</span></label>
           <p v-if="form.pelican_config.quality.action === 'remove_models'" class="pl-6 text-sm text-gray-500" data-testid="quality-model-independence">{{ t('qualityOps.cooldownPerModelHint') }}</p>
           <label v-if="form.pelican_config.quality.action === 'remove_models'" class="block space-y-1 pl-6"><span>{{ t('qualityOps.recoveryConcurrency') }}</span><input v-model.number="form.pelican_config.quality.recovery_concurrency" type="number" min="1" max="10000" class="input" data-testid="quality-recovery-concurrency" /></label>
-          <div v-if="qualityUsesRetestRest(form.pelican_config.quality.action)" class="space-y-1" data-testid="quality-retest-rest-setting">
-            <div class="flex items-center gap-2"><label for="quality-retest-rest">{{ t('qualityOps.retestRest') }}</label><NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.qualityRetestRest" :user-id="auth.user?.id" /></div>
-            <input id="quality-retest-rest" v-model.number="form.pelican_config.quality.retest_rest_minutes" type="number" min="0" max="10080" step="1" required class="input" data-testid="quality-retest-rest" />
-            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('qualityOps.retestRestHint') }}</p>
+          <div v-if="qualityUsesRetestRest(form.pelican_config.quality.action)" class="grid gap-4" :class="{ 'sm:grid-cols-2': form.pelican_config.quality.action === 'disable_scheduling' }" data-testid="quality-retest-rest-setting">
+            <div class="grid content-start gap-1 sm:row-span-3 sm:grid-rows-subgrid">
+              <div class="flex items-center gap-2"><label for="quality-retest-rest">{{ t('qualityOps.retestRest') }}</label><NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.qualityRetestRest" :user-id="auth.user?.id" /></div>
+              <input id="quality-retest-rest" v-model.number="form.pelican_config.quality.retest_rest_minutes" type="number" min="0" max="10080" step="1" required class="input" data-testid="quality-retest-rest" />
+              <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('qualityOps.retestRestHint') }}</p>
+            </div>
+            <div v-if="form.pelican_config.quality.action === 'disable_scheduling'" class="grid content-start gap-1 sm:row-span-3 sm:grid-rows-subgrid">
+              <label class="self-center" for="quality-overload-retest">{{ t('qualityOps.overloadRetest') }}</label>
+              <input id="quality-overload-retest" v-model.number="form.pelican_config.quality.overload_retest_minutes" type="number" min="1" max="10080" step="1" required class="input" data-testid="quality-overload-retest" :aria-invalid="invalidOverloadRetest" aria-describedby="quality-overload-retest-help" />
+              <div id="quality-overload-retest-help" class="text-xs text-gray-500 dark:text-gray-400">
+                <p v-if="invalidOverloadRetest" role="alert" class="text-red-600 dark:text-red-400">{{ t('qualityOps.invalidOverloadRetest') }}</p>
+                <p>{{ t('qualityOps.overloadRetestHint') }}</p>
+              </div>
+            </div>
           </div>
           <template v-if="isProbe">
             <label class="flex items-center gap-2"><input v-model="form.pelican_config.quality.action" type="radio" value="enable_bps" data-testid="quality-action-enable-bps" />{{ t('qualityOps.enableBPS') }}</label>
@@ -315,7 +325,7 @@ import scheduledTests from '@/api/admin/scheduledTests'
 import * as accountsAPI from '@/api/admin/accounts'
 import * as groupsAPI from '@/api/admin/groups'
 import { CANDY_PROMPT, STATE_PROBE_QUESTION, stateProbeVerdict, type StateProbeVerdict } from '@/utils/intelligenceTest'
-import { buildQualityRulePatch, copyQualityRuleConfig, qualityRuleFieldValue, qualityActionPayload, qualityUsesGroups, qualityUsesModelResults, qualityUsesRetestRest, defaultQualityBPS, qualityBPSError, qualityBPSForm, qualityJudgeConfigured, qualityRuleFields, type QualityRuleField } from '@/utils/qualityRulePatch'
+import { buildQualityRulePatch, copyQualityRuleConfig, qualityRuleFieldValue, qualityActionPayload, qualityUsesGroups, qualityUsesModelResults, qualityUsesRetestRest, DEFAULT_OVERLOAD_RETEST_MINUTES, validOverloadRetest, defaultQualityBPS, qualityBPSError, qualityBPSForm, qualityJudgeConfigured, qualityRuleFields, type QualityRuleField } from '@/utils/qualityRulePatch'
 import { DEFAULT_STATE_PROBE_CRON } from '@/utils/intelligenceTest'
 import QualityOwnershipReview from '@/components/admin/operations/QualityOwnershipReview.vue'
 import QualityProbeSchedule from '@/components/admin/operations/QualityProbeSchedule.vue'
@@ -624,7 +634,7 @@ function actionExplanation(action: string) {
   if (detailBPS.value && te(bpsKey)) return t(bpsKey)
   return te(`qualityOps.actionHelp.${key}`) ? t(`qualityOps.actionHelp.${key}`) : t('qualityOps.actionHelp.no_change')
 }
-const probeLabels: Record<StateProbeVerdict, string> = { healthy: 'qualityOps.probeHealthy', degraded: 'qualityOps.probeDegraded', inconclusive: 'qualityOps.probeInconclusive' }
+const probeLabels: Record<StateProbeVerdict, string> = { healthy: 'qualityOps.probeHealthy', degraded: 'qualityOps.probeDegraded', overload: 'qualityOps.probeOverload', inconclusive: 'qualityOps.probeInconclusive' }
 function isProbePlan(plan: ScheduledTestPlan) { return plan.pelican_config?.question_kind === STATE_PROBE_QUESTION }
 function isProbeResult(result: ScheduledTestResult) { return result.pelican_config?.question_kind === STATE_PROBE_QUESTION }
 function resultLabel(result: ScheduledTestResult) {
@@ -661,9 +671,10 @@ function resultContent(result: ScheduledTestResult) {
 function defaults() {
   return { model_id: 'gpt-6-astra', cron_expression: '*/30 * * * *', enabled: true, max_results: 100, auto_recover: false,
     pelican_config: { rule_name: '', question_kind: 'candy' as 'candy' | 'ciallo' | 'random_reasoning' | typeof STATE_PROBE_QUESTION, test_channel: 'account' as 'account' | 'bps', prompt: CANDY_PROMPT, reasoning_effort: 'high', parallel_count: 1, model_ids: [] as string[],
-      quality: { trigger_on_upstream_5xx: false, oauth_401_max_rounds: 6, expected_answer: '21', action: 'remove_groups' as QualityPolicy['action'], remove_group_ids: [] as number[], remove_models: [] as string[], recovery_concurrency: 5, retest_rest_minutes: 0, auto_restore: false, judge: { group_id: 0, model_id: '', prompt: t('qualityOps.defaultJudgePrompt') } as QualityJudgeConfig, bps: defaultQualityBPS() } } }
+      quality: { trigger_on_upstream_5xx: false, oauth_401_max_rounds: 6, expected_answer: '21', action: 'remove_groups' as QualityPolicy['action'], remove_group_ids: [] as number[], remove_models: [] as string[], recovery_concurrency: 5, retest_rest_minutes: 0, overload_retest_minutes: DEFAULT_OVERLOAD_RETEST_MINUTES, auto_restore: false, judge: { group_id: 0, model_id: '', prompt: t('qualityOps.defaultJudgePrompt') } as QualityJudgeConfig, bps: defaultQualityBPS() } } }
 }
 const form = ref(defaults())
+const invalidOverloadRetest = computed(() => !validOverloadRetest(form.value.pelican_config.quality.overload_retest_minutes))
 const removeModelsInput = ref('')
 // Keep imported/edit drafts in sync, but render the raw text while typing so
 // trailing delimiters and whitespace survive normalization of the model array.
@@ -835,6 +846,7 @@ function edit(plan: ScheduledTestPlan) {
   form.value.pelican_config.quality.trigger_on_upstream_5xx ??= false
   form.value.pelican_config.quality.oauth_401_max_rounds ??= 0
   form.value.pelican_config.quality.retest_rest_minutes ??= 0
+  form.value.pelican_config.quality.overload_retest_minutes ??= DEFAULT_OVERLOAD_RETEST_MINUTES
   form.value.pelican_config.quality.judge ||= defaults().pelican_config.quality.judge
   form.value.pelican_config.quality.bps = qualityBPSForm(form.value.pelican_config.quality.bps)
   showForm.value = true; initialForm.value = formSnapshot(); void loadJudgeModels()

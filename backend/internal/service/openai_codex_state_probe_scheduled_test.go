@@ -80,6 +80,74 @@ func TestRunPelicanBackgroundStateProbeInconclusive(t *testing.T) {
 	require.Equal(t, "inconclusive", qualityOutcome([]*ScheduledTestResult{result}))
 }
 
+func TestRunPelicanBackgroundStateProbeOverload(t *testing.T) {
+	for _, tc := range []struct {
+		stage   string
+		replies []stateProbeReply
+		status  int
+		label   string
+	}{
+		{"打票", []stateProbeReply{{status: 503, body: `{"error":{"code":"server_is_overloaded"}}`}}, 503, "打票 HTTP 503 / 续接 HTTP —"},
+		{"续接", []stateProbeReply{stateProbeMint("first"), {status: 200, state: "second", body: stateProbeFailedStream}}, 200, "打票 HTTP 200 / 续接 HTTP 200"},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			cfg := stateProbePlanConfig()
+			cfg.Quality = &QualityPolicy{Action: "disable_scheduling"}
+			svc := stateProbeTestService(&stateProbeUpstream{replies: tc.replies})
+			result, err := svc.RunPelicanBackground(context.Background(), 7, "gpt-6-astra", cfg)
+			require.NoError(t, err)
+			require.Equal(t, "failed", result.Status)
+			require.Equal(t, "state_overload", result.ErrorMessage)
+			require.Equal(t, "unknown", result.QualityJudgment.Verdict)
+			require.Contains(t, result.QualityJudgment.Reason, tc.stage)
+			require.Contains(t, result.ResponseText, "判定：上游过载")
+			require.Contains(t, result.ResponseText, tc.label)
+			require.Equal(t, tc.status, result.PelicanConfig.QualityHTTPStatus)
+			require.Equal(t, "inconclusive", qualityOutcome([]*ScheduledTestResult{result}))
+		})
+	}
+}
+
+func TestRunPelicanBackgroundStateProbeOverloadExclusions(t *testing.T) {
+	const answer = `data: {"type":"response.output_text.delta","delta":"overload"}` + "\n\n"
+	for _, tc := range []struct {
+		name    string
+		reply   stateProbeReply
+		failure string
+	}{
+		{"ordinary upstream", stateProbeReply{status: 503, body: `{"error":{"message":"busy"},"metadata":"overload"}`}, "upstream_error"},
+		{"html", stateProbeReply{status: 503, body: "<html>overload</html>"}, "upstream_error"},
+		{"timeout", stateProbeReply{err: context.DeadlineExceeded}, "network_error"},
+		{"interrupted", stateProbeReply{status: 200, body: answer}, "stream_error"},
+		{"unauthorized", stateProbeReply{status: 401, body: "overload"}, "account_error"},
+		{"forbidden", stateProbeReply{status: 403, body: "overload"}, "account_error"},
+		{"limited", stateProbeReply{status: 429, body: "overload"}, "rate_limited"},
+		{"unsupported", stateProbeReply{status: 400, body: `{"error":{"message":"model not supported: overload"}}`}, "model_unsupported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := stateProbePlanConfig()
+			cfg.Quality = &QualityPolicy{Action: "disable_scheduling"}
+			svc := stateProbeTestService(&stateProbeUpstream{replies: []stateProbeReply{stateProbeMint("first"), tc.reply}})
+			result, err := svc.RunPelicanBackground(context.Background(), 7, "gpt-6-astra", cfg)
+			require.NoError(t, err)
+			require.Equal(t, openAICodexStateInconclusiveErrPrefix+": "+tc.failure, result.ErrorMessage)
+			require.Equal(t, "unknown", result.QualityJudgment.Verdict)
+		})
+	}
+	for _, ticket := range []string{"first", "second"} {
+		svc := stateProbeTestService(&stateProbeUpstream{replies: []stateProbeReply{
+			stateProbeMint("first"), {status: 200, state: ticket, body: answer + stateProbeCompletedStream},
+		}})
+		result, err := svc.RunPelicanBackground(context.Background(), 7, "gpt-6-astra", stateProbePlanConfig())
+		require.NoError(t, err)
+		if ticket == "first" {
+			require.Equal(t, "success", result.Status)
+		} else {
+			require.Equal(t, "state_degraded", result.ErrorMessage)
+		}
+	}
+}
+
 func TestRunPelicanBackgroundStateProbeBusyRecordsInconclusive(t *testing.T) {
 	upstream := &stateProbeUpstream{}
 	svc := stateProbeTestService(upstream)

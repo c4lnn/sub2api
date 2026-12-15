@@ -28,6 +28,38 @@ const probePlan = () => {
   return rule
 }
 
+describe('first retest after overload', () => {
+  it('uses the legacy default, accepts both bounds and rejects invalid intervals', () => {
+    const policy = draft().pelican_config.quality
+    policy.action = 'disable_scheduling'
+    expect(qualityActionPayload(policy).overload_retest_minutes).toBe(10)
+    for (const minutes of [1, 10080]) {
+      expect(qualityActionPayload({ ...policy, overload_retest_minutes: minutes }).overload_retest_minutes).toBe(minutes)
+    }
+    for (const minutes of [0, -1, 1.5, 10081, NaN]) {
+      expect(() => qualityActionPayload({ ...policy, overload_retest_minutes: minutes })).toThrow('qualityOps.invalidOverloadRetest')
+    }
+  })
+
+  it('compares and copies both intervals with the action while retaining unselected target values', () => {
+    const source = draft(), target = plan()
+    const intervals = { retest_rest_minutes: 2880, overload_retest_minutes: 17 }
+    Object.assign(source.pelican_config.quality, { action: 'disable_scheduling', ...intervals })
+    const copy = copyQualityRuleConfig(source.pelican_config)
+    expect(copy.quality).toMatchObject(intervals)
+    const saved = { ...target, pelican_config: copy }
+    const previous = qualityRuleFieldValue(saved, 'action')
+    copy.quality.overload_retest_minutes = 25
+    expect(qualityRuleFieldValue(saved, 'action')).not.toEqual(previous)
+    expect(buildQualityRulePatch(saved, source, ['restore']).pelican_config!.quality!.overload_retest_minutes).toBe(25)
+    expect(buildQualityRulePatch(saved, source, ['action']).pelican_config!.quality).toMatchObject(intervals)
+    source.pelican_config.quality.action = 'remove_groups'
+    expect(buildQualityRulePatch(saved, source, ['action']).pelican_config!.quality).not.toHaveProperty('overload_retest_minutes')
+    source.pelican_config.test_channel = 'bps'
+    expect(buildQualityRulePatch(saved, source, ['test']).pelican_config!.quality).not.toHaveProperty('overload_retest_minutes')
+  })
+})
+
 describe('OAuth 401 rule cleanup settings', () => {
   it('copies the explicit limit and keeps legacy rules disabled instead of applying new-rule defaults', () => {
     const source = draft().pelican_config

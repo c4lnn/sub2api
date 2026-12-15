@@ -175,7 +175,15 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 		snapshot.TriggerSource = "scheduled"
 	}
 	applyTriggeredQuality := true
-	if triggeredAccount != nil {
+	if plan.StateProbeRetestModel != "" {
+		// A 5xx can temporarily replace an answer test with a direct probe.
+		// Only the same probe can release its hold, even on a later cron run.
+		plan.ModelID = plan.StateProbeRetestModel
+		snapshot.ModelID, snapshot.ModelIDs = plan.ModelID, nil
+		snapshot.QuestionKind, snapshot.TestChannel = OpenAICodexStateProbeQuestionKind, "account"
+		snapshot.ParallelCount = 1
+		snapshot.Prompt, snapshot.PromptMode, snapshot.PelicanQuestion = "", "", nil
+	} else if triggeredAccount != nil {
 		snapshot, applyTriggeredQuality = quality5xxTestConfig(triggeredAccount, plan.ModelID, snapshot)
 	}
 	plan.PelicanConfig = &snapshot
@@ -312,10 +320,7 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 			result.QualityRoundID = until.Format(time.RFC3339Nano)
 			result.QualityAction = "comparison_pending"
 		}
-		applyBatch := applyTriggeredQuality
-		if plan.TriggerSource == quality5xxSource && plan.TriggerObservedAt != nil && s.qualityTrigger != nil {
-			applyBatch = applyBatch && s.qualityTrigger.signalIsCurrent(plan.AccountID, *plan.TriggerObservedAt)
-		}
+		applyBatch := applyTriggeredQuality && s.qualityTrigger.signalState(saveCtx, plan) == qualitySignalCurrent
 		run := &QualityBatchRun{Apply: applyBatch, Plan: plan, Until: until, Results: results, Episode: plan.Quality5xxEpisode,
 			Trigger: plan.TriggerSource, ObservedAt: plan.TriggerObservedAt}
 		if err := s.sharedQualityBatchRepo().CollectQualityBatch(saveCtx, run); err != nil {
@@ -333,13 +338,9 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 	roundSaved := false
 	if plan.PelicanConfig.Quality != nil {
 		qualityAction = "inconclusive"
-		freshSignal := true
-		if plan.TriggerSource == quality5xxSource && plan.TriggerObservedAt != nil && s.qualityTrigger != nil {
-			freshSignal = s.qualityTrigger.signalIsCurrent(plan.AccountID, *plan.TriggerObservedAt)
-		}
-		if applyTriggeredQuality && freshSignal && (qualityRoundHasResults(results) || plan.PelicanConfig.Quality.Action == QualityActionOpenAITwoFAAdmission) {
+		outcome, apply := qualityDisposition(plan.PelicanConfig, results, s.qualityTrigger.signalState(saveCtx, plan))
+		if applyTriggeredQuality && apply && (qualityRoundHasResults(results) || plan.PelicanConfig.Quality.Action == QualityActionOpenAITwoFAAdmission) {
 			var actionErr error
-			outcome := qualityRoundOutcome(results)
 			if store, ok := s.planRepo.(Quality429Repository); ok && len(Quality429Models(plan, results)) > 0 {
 				qualityAction, actionErr = store.SaveQuality429Round(saveCtx, plan, until, results, outcome)
 				if actionErr != nil {

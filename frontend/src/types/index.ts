@@ -2919,6 +2919,7 @@ export interface QualityPolicy {
   remove_models?: string[]
   recovery_concurrency?: number
   retest_rest_minutes?: number
+  overload_retest_minutes?: number
   auto_restore: boolean
   bps?: QualityBPSPolicy
 }

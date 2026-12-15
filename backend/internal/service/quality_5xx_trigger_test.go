@@ -228,12 +228,150 @@ func TestQuality5xxQueueFencesNewerEpisode(t *testing.T) {
 	require.NoError(t, trigger.queue.Enqueue(ctx, 9, time.UnixMilli(observedAt)))
 	second := client.ZScore(ctx, quality5xxPendingKey, "9").Val()
 	require.Greater(t, second, first)
-	require.False(t, trigger.signalIsCurrent(9, time.UnixMilli(int64(first))))
-	require.True(t, trigger.signalIsCurrent(9, time.UnixMilli(int64(second))))
+	plan := &ScheduledTestPlan{AccountID: 9, TriggerSource: quality5xxSource}
+	observed := time.UnixMilli(int64(first))
+	plan.TriggerObservedAt = &observed
+	require.Equal(t, qualitySignalSuperseded, trigger.signalState(ctx, plan))
+	observed = time.UnixMilli(int64(second))
+	require.Equal(t, qualitySignalCurrent, trigger.signalState(ctx, plan))
+	observed = observed.Add(time.Millisecond)
+	require.Equal(t, qualitySignalCurrent, trigger.signalState(ctx, plan))
+	plan.AccountID = 10 // No score is not evidence of a current signal.
+	require.Equal(t, qualitySignalUnavailable, trigger.signalState(ctx, plan))
 	removed, err := client.Eval(ctx, `if tonumber(redis.call('ZSCORE',KEYS[1],ARGV[1])) == tonumber(ARGV[2]) then return redis.call('ZREM',KEYS[1],ARGV[1]) end return 0`, []string{quality5xxPendingKey}, "9", first).Int()
 	require.NoError(t, err)
 	require.Zero(t, removed, "an older completion cannot remove the newer signal")
 	require.Equal(t, second, client.ZScore(ctx, quality5xxPendingKey, "9").Val())
+}
+
+type probeDispositionPlans struct {
+	qualityTriggerPlans
+	outcome string
+	action  string
+}
+
+func (r *probeDispositionPlans) ApplyQualityOutcome(_ context.Context, _ *ScheduledTestPlan, _ time.Time, outcome string) (string, error) {
+	r.outcomes++
+	r.outcome = outcome
+	return r.action, nil
+}
+
+func TestQuality5xxProbeDisposition(t *testing.T) {
+	for _, tc := range []struct {
+		name, signal, action, message, verdict, outcome, saved string
+	}{
+		{"scheduled overload", "scheduled", "disable_scheduling", "state_overload", "unknown", "overload", "scheduling_disabled"},
+		{"scheduled healthy", "scheduled", "disable_scheduling", "", "correct", "passed", "restored"},
+		{"current healthy", "current", "disable_scheduling", "", "correct", "passed", "restored"},
+		{"newer degraded", "newer", "disable_scheduling", "state_degraded", "incorrect", "failed", "scheduling_disabled"},
+		{"newer overload", "newer", "disable_scheduling", "state_overload", "unknown", "overload", "scheduling_disabled"},
+		{"newer healthy", "newer", "disable_scheduling", "", "correct", "", "inconclusive"},
+		{"newer interrupted", "newer", "disable_scheduling", "state_probe_inconclusive: stream_error", "unknown", "", "inconclusive"},
+		{"newer wrong answer", "newer", "disable_scheduling", "answer_mismatch", "incorrect", "", "inconclusive"},
+		{"newer observation", "newer", QualityActionObserveOnly, "state_degraded", "incorrect", "", "inconclusive"},
+		{"newer group rule", "newer", "remove_groups", "state_overload", "unknown", "", "inconclusive"},
+		{"current group rule", "current", "remove_groups", "state_degraded", "incorrect", "failed", "groups_removed"},
+		{"current observation", "current", QualityActionObserveOnly, "state_overload", "unknown", "inconclusive", "observed"},
+		{"missing degraded", "missing", "disable_scheduling", "state_degraded", "incorrect", "", "inconclusive"},
+		{"missing overload", "missing", "disable_scheduling", "state_overload", "unknown", "", "inconclusive"},
+		{"missing healthy", "missing", "disable_scheduling", "", "correct", "", "inconclusive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			limiter, _ := qualitySignalTestLimiter(t)
+			trigger := limiter.qualityTrigger
+			plan := pelicanPlan()
+			plan.PelicanConfig = stateProbePlanConfig()
+			plan.PelicanConfig.Quality = &QualityPolicy{Action: tc.action, TriggerOnUpstream5xx: true, AutoRestore: tc.action != QualityActionObserveOnly}
+			if tc.action == "remove_groups" {
+				plan.PelicanConfig.Quality.RemoveGroupIDs = []int64{1}
+			}
+			observed := time.Now().Add(-time.Minute).Truncate(time.Millisecond)
+			if tc.signal != "scheduled" {
+				plan.TriggerSource, plan.TriggerObservedAt = quality5xxSource, &observed
+				if tc.signal != "missing" {
+					require.NoError(t, trigger.queue.Enqueue(ctx, plan.AccountID, observed))
+				}
+			}
+			plans := &probeDispositionPlans{action: tc.saved}
+			results := &pelicanResults{}
+			runner := &ScheduledTestRunnerService{planRepo: plans, scheduledSvc: NewScheduledTestService(plans, results), qualityTrigger: trigger}
+			runner.runPelican = func(_ context.Context, id int64, _ string, cfg *PelicanTestConfig) (*ScheduledTestResult, error) {
+				if tc.signal == "newer" {
+					trigger.Observe(ctx, &Account{ID: id, Type: AccountTypeOAuth}, 503)
+				}
+				status := "failed"
+				if tc.verdict == "correct" {
+					status = "success"
+				}
+				return &ScheduledTestResult{Status: status, ErrorMessage: tc.message, QualityJudgment: &QualityJudgment{Verdict: tc.verdict}, PelicanConfig: cfg}, nil
+			}
+			require.True(t, runner.runOnePlan(ctx, plan))
+			require.Equal(t, tc.outcome, plans.outcome)
+			if tc.outcome == "" {
+				require.Zero(t, plans.outcomes)
+			} else {
+				require.Equal(t, 1, plans.outcomes)
+			}
+			require.Len(t, results.results, 1)
+			require.Equal(t, tc.saved, results.results[0].QualityAction)
+			if tc.signal == "newer" {
+				require.NoError(t, trigger.queue.Acknowledge(ctx, qualityqueue.Signal{AccountID: plan.AccountID, ObservedAt: observed}))
+				score, err := trigger.queue.Score(ctx, plan.AccountID)
+				require.NoError(t, err)
+				require.True(t, score.After(observed))
+			}
+		})
+	}
+}
+
+func TestQuality5xxRetestRequiresOriginalDirectProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, outcome, message string
+		reply                          stateProbeReply
+		bps                            bool
+	}{
+		{name: "normal cron passes", outcome: "passed", reply: stateProbeMint("same")},
+		{name: "renewed ticket", outcome: "failed", message: "state_degraded", reply: stateProbeMint("renewed")},
+		{name: "repeated overload", outcome: "overload", message: "state_overload", reply: stateProbeReply{status: 503, body: `{"error":{"code":"server_is_overloaded"}}`}},
+		{name: "ordinary 503", outcome: "inconclusive", message: "state_probe_inconclusive: upstream_error", reply: stateProbeReply{status: 503, body: "busy"}},
+		{name: "timeout", outcome: "inconclusive", message: "state_probe_inconclusive: network_error", reply: stateProbeReply{err: context.DeadlineExceeded}},
+		{name: "interrupted", outcome: "inconclusive", message: "state_probe_inconclusive: stream_error", reply: stateProbeReply{status: 200, body: "data: {}\n\n"}},
+		{name: "5xx cannot replace unavailable probe with candy", source: quality5xxSource, bps: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := &stateProbeUpstream{replies: []stateProbeReply{stateProbeMint("same"), tc.reply}}
+			probe := stateProbeTestService(upstream)
+			if tc.bps {
+				probe.accountRepo.(*stateProbeAccountRepo).account.Extra = map[string]any{"openai_excel_bps": true}
+			}
+			plan := pelicanPlan()
+			plan.AccountID, plan.TriggerSource = 7, tc.source
+			plan.PelicanConfig.QuestionKind, plan.PelicanConfig.Prompt = "candy", CandyPrompt
+			plan.PelicanConfig.ModelIDs = []string{"other", "second"}
+			plan.PelicanConfig.Quality = &QualityPolicy{Action: "disable_scheduling", TriggerOnUpstream5xx: true, ExpectedAnswer: "21", AutoRestore: true}
+			plan.StateProbeRetestModel = "gpt-6-astra"
+			plans := &probeDispositionPlans{}
+			results := &pelicanResults{}
+			runner := &ScheduledTestRunnerService{planRepo: plans, scheduledSvc: NewScheduledTestService(plans, results), accountTestSvc: probe, runPelican: probe.RunPelicanBackground}
+			completed := runner.runOnePlan(context.Background(), plan)
+			require.True(t, plans.finished)
+			if tc.bps {
+				require.False(t, completed)
+				require.Empty(t, upstream.calls)
+				require.Zero(t, plans.outcomes)
+				return
+			}
+			require.True(t, completed)
+			require.Len(t, upstream.calls, 2)
+			require.Equal(t, tc.outcome, plans.outcome)
+			require.Len(t, results.results, 1)
+			result := results.results[0]
+			require.Equal(t, tc.message, result.ErrorMessage)
+			require.Equal(t, "gpt-6-astra", result.PelicanConfig.ModelID)
+			require.Equal(t, OpenAICodexStateProbeQuestionKind, result.PelicanConfig.QuestionKind)
+		})
+	}
 }
 
 func TestQuality5xxKeepsSignalWhileAnExistingLeaseCouldBeInterrupted(t *testing.T) {
