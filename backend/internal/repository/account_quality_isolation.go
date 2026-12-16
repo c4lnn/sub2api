@@ -99,7 +99,8 @@ func restoreQualityAccountActionForIsolation(ctx context.Context, tx *sql.Tx, pl
 		}
 	case "disable_scheduling":
 		result, err := tx.ExecContext(ctx, `UPDATE accounts SET schedulable=true,updated_at=clock_timestamp()
- WHERE id=$1 AND (expires_at IS NULL OR expires_at>NOW())`, plan.AccountID)
+ WHERE id=$1 AND (expires_at IS NULL OR expires_at>NOW())
+ AND EXISTS (SELECT 1 FROM account_quality_states WHERE plan_id=$2 AND state->>'action'='disable_scheduling')`, plan.AccountID, plan.ID)
 		if err != nil {
 			return err
 		}
@@ -108,7 +109,7 @@ func restoreQualityAccountActionForIsolation(ctx context.Context, tx *sql.Tx, pl
 			return err
 		}
 		if n != 1 {
-			return fmt.Errorf("无法自动切换模型隔离：账号已过期，不能恢复调度；本次修改未保存")
+			return fmt.Errorf("无法自动切换模型隔离，账号已过期或调度已被人工接管，本次修改未保存")
 		}
 	default:
 		return fmt.Errorf("unsupported previous quality action: %s", state.Action)

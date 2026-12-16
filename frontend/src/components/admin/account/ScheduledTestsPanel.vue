@@ -409,7 +409,7 @@
                   {{ t('admin.accounts.pelicanTest.preview') }}
                 </button>
                 <!-- Response / Error (collapsible) -->
-                <div v-if="result.error_message && stateProbeVerdict(result) !== 'degraded'" class="mt-2">
+                <div v-if="result.error_message && !['degraded', 'overload'].includes(stateProbeVerdict(result) ?? '')" class="mt-2">
                   <div
                     class="cursor-pointer text-xs font-medium text-red-600 dark:text-red-400"
                     @click="toggleResultDetail(result.id)"
@@ -490,8 +490,9 @@ import type { PelicanTestConfig, ScheduledTestPlan, ScheduledTestResult } from '
 const { t } = useI18n()
 const appStore = useAppStore()
 
-const probeVerdictLabel: Record<StateProbeVerdict, string> = { healthy: 'verdictHealthy', degraded: 'verdictDegraded', inconclusive: 'verdictInconclusive' }
+const probeVerdictLabel: Record<StateProbeVerdict, string> = { healthy: 'verdictHealthy', degraded: 'verdictDegraded', overload: 'verdictOverload', inconclusive: 'verdictInconclusive' }
 const probeVerdictClass: Record<StateProbeVerdict, string> = {
+  overload: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300',
   healthy: 'bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400',
   degraded: 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400',
   inconclusive: 'bg-gray-100 text-gray-600 dark:bg-dark-600 dark:text-gray-300'

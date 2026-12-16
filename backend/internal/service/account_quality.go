@@ -58,10 +58,22 @@ type QualityPolicy struct {
 	RemoveModels         []string                    `json:"remove_models,omitempty"`
 	// RecoveryConcurrency is the temporary OAuth concurrency cap applied when
 	// this rule quarantines an account. Zero keeps the safe default of five.
-	RecoveryConcurrency int               `json:"recovery_concurrency,omitempty"`
-	RetestRestMinutes   int               `json:"retest_rest_minutes,omitempty"`
-	AutoRestore         bool              `json:"auto_restore"`
-	BPS                 *QualityBPSPolicy `json:"bps,omitempty"`
+	RecoveryConcurrency   int               `json:"recovery_concurrency,omitempty"`
+	RetestRestMinutes     int               `json:"retest_rest_minutes,omitempty"`
+	OverloadRetestMinutes *int              `json:"overload_retest_minutes,omitempty"`
+	AutoRestore           bool              `json:"auto_restore"`
+	BPS                   *QualityBPSPolicy `json:"bps,omitempty"`
+}
+
+// OverloadRetestIntervalMinutes also covers stored plans that predate this setting.
+func (q *QualityPolicy) OverloadRetestIntervalMinutes() int {
+	if q == nil || q.Action != "disable_scheduling" {
+		return 0
+	}
+	if q.OverloadRetestMinutes == nil {
+		return 10
+	}
+	return *q.OverloadRetestMinutes
 }
 
 func validateQualityPolicy(plan *ScheduledTestPlan) error {
@@ -77,6 +89,17 @@ func validateQualityPolicy(plan *ScheduledTestPlan) error {
 	}
 	if !q.UsesRetestRest() {
 		q.RetestRestMinutes = 0
+	}
+	if q.Action == "disable_scheduling" {
+		minutes := q.OverloadRetestIntervalMinutes()
+		if minutes < 1 || minutes > 10080 {
+			return fmt.Errorf("overload_retest_minutes must be 1-10080 minutes")
+		}
+		if q.OverloadRetestMinutes == nil {
+			q.OverloadRetestMinutes = &minutes
+		}
+	} else {
+		q.OverloadRetestMinutes = nil
 	}
 	if q.Action == QualityActionOpenAITwoFAAdmission {
 		if q.Admission == nil || !q.Admission.Enabled || q.Admission.Validate() != nil || plan.PelicanConfig.QuestionKind != "candy" || plan.PelicanConfig.ParallelCount != 1 || plan.ModelID != q.Admission.ModelID || plan.PelicanConfig.ReasoningEffort != q.Admission.ReasoningEffort || plan.PelicanConfig.TestChannel == "bps" || q.AutoRestore || plan.AutoRecover || plan.PelicanConfig.Prompt != CandyPrompt {

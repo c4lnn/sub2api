@@ -26,7 +26,7 @@ func (r *scheduledTestPlanRepository) TriggerQuality(ctx context.Context, id int
  pelican_config=pelican_config || jsonb_build_object('_manual_quality_run',true,'_manual_quality_run_id',gen_random_uuid()::text)
  WHERE id=$1 AND enabled AND pelican_config->'quality' IS NOT NULL AND (running_until IS NULL OR running_until<NOW())
  AND NOT EXISTS (SELECT 1 FROM account_quality_states rest WHERE rest.plan_id=scheduled_test_plans.id
- AND COALESCE((pelican_config->'quality'->>'retest_rest_minutes')::int,0)>0
+ AND (rest.state->>'retest_reason'='overload' OR COALESCE((pelican_config->'quality'->>'retest_rest_minutes')::int,0)>0)
  AND (rest.state->>'retest_after')::timestamptz>NOW())`, id)
 	if err != nil {
 		return err
@@ -49,7 +49,9 @@ type qualityGroup struct {
 	AllowedModels json.RawMessage `json:"allowed_models"`
 }
 type qualityState struct {
-	RetestAfter *time.Time `json:"retest_after,omitempty"`
+	RetestAfter     *time.Time `json:"retest_after,omitempty"`
+	RetestReason    string     `json:"retest_reason,omitempty"`
+	StateProbeModel string     `json:"state_probe_model,omitempty"`
 	// Transaction-local evidence, copied to the result even when restore rolls
 	// back. Never persist diagnostics as ownership or use them as a restore guard.
 	RestoreDiagnostic *service.QualityRestoreDiagnostic `json:"-"`
@@ -127,19 +129,21 @@ func applyQualityOutcomeTx(ctx context.Context, tx *sql.Tx, plan *service.Schedu
 			failed = failed || modelOutcome == "failed"
 		}
 	}
-	if !failed || !q.UsesRetestRest() || q.RetestRestMinutes <= 0 {
+	minutes, reason := q.RetestRestMinutes, "degraded"
+	if outcome == "overload" && action == "scheduling_disabled" {
+		minutes, reason = q.OverloadRetestIntervalMinutes(), "overload"
+	} else if !failed || !q.UsesRetestRest() || minutes <= 0 {
 		return action, nil
 	}
-	// The plan lock acquired by the action also fences claims on other nodes.
-	// Only an actual owned quarantine starts the rest period. Unknown verdicts,
-	// transport failures and protection applied before a 5xx probe do not.
+	// Only the first overload that actually closes scheduling replaces cron.
+	// Repeated overloads and unknowns keep the next run computed at claim time.
 	_, err = tx.ExecContext(ctx, `WITH resting AS (
- UPDATE account_quality_states SET state=jsonb_set(state,'{retest_after}',
- to_jsonb(clock_timestamp()+make_interval(mins => $2::int)))
+ UPDATE account_quality_states SET state=state || jsonb_build_object(
+ 'retest_reason',$3::text,'retest_after',clock_timestamp()+make_interval(mins => $2::int))
  WHERE plan_id=$1 AND state->>'action' IN ('remove_groups','disable_scheduling','remove_models','isolate_models')
  RETURNING (state->>'retest_after')::timestamptz AS deadline
- ) UPDATE scheduled_test_plans SET next_run_at=GREATEST(next_run_at,resting.deadline)
- FROM resting WHERE id=$1`, plan.ID, q.RetestRestMinutes)
+ ) UPDATE scheduled_test_plans SET next_run_at=CASE WHEN $3='overload' THEN resting.deadline
+ ELSE GREATEST(next_run_at,resting.deadline) END FROM resting WHERE id=$1`, plan.ID, minutes, reason)
 	if err != nil {
 		*commit = false
 	}
@@ -150,7 +154,7 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 	plan.QualityRestoreDiagnostic = nil
 	var valid bool
 	var err error
-	err = tx.QueryRowContext(ctx, `SELECT enabled AND updated_at=$2 AND running_until=$3 AND running_until>NOW()
+	err = tx.QueryRowContext(ctx, `SELECT enabled AND updated_at=$2 AND running_until IS NOT NULL AND running_until=$3 AND running_until>clock_timestamp()
  FROM scheduled_test_plans WHERE id=$1 FOR UPDATE`, plan.ID, plan.UpdatedAt, until).Scan(&valid)
 	if err == sql.ErrNoRows || (err == nil && !valid) {
 		return "stale_run", nil
@@ -177,6 +181,26 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 		return action, nil
 	}
 
+	q := plan.PelicanConfig.Quality
+	directProbe := plan.PelicanConfig.QuestionKind == service.OpenAICodexStateProbeQuestionKind &&
+		plan.PelicanConfig.TestChannel != "bps" && !plan.PelicanConfig.BPSRecoveryPending
+	if outcome == "overload" && (!directProbe || q.Action != "disable_scheduling") {
+		return "inconclusive", nil
+	}
+	// Manual switching relinquishes ownership under the account lock. Read the
+	// state after taking that lock so a waiting restore sees the manual decision.
+	var version time.Time
+	var schedulable bool
+	var status string
+	if q.Action != service.QualityActionObserveOnly {
+		err = tx.QueryRowContext(ctx, `SELECT updated_at, schedulable, status FROM accounts WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, plan.AccountID).Scan(&version, &schedulable, &status)
+		if err == sql.ErrNoRows {
+			return "account_deleted", nil
+		}
+		if err != nil {
+			return "", err
+		}
+	}
 	var raw []byte
 	err = tx.QueryRowContext(ctx, `SELECT state FROM account_quality_states WHERE plan_id=$1`, plan.ID).Scan(&raw)
 	if err != nil && err != sql.ErrNoRows {
@@ -202,18 +226,7 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 		*commit = true
 		return "observed", nil
 	}
-	var version time.Time
-	var schedulable bool
-	var status string
-	err = tx.QueryRowContext(ctx, `SELECT updated_at, schedulable, status FROM accounts WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, plan.AccountID).Scan(&version, &schedulable, &status)
-	if err == sql.ErrNoRows {
-		return "account_deleted", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	// Checked under the same account/plan locks as restoration. A 5xx that
-	// arrives during a probe invalidates that probe even across replicas.
+	// A persisted model-cooldown episode fences even a completed probe.
 	if state.Quality5xxEpisode != plan.Quality5xxEpisode {
 		return "stale_run", nil
 	}
@@ -251,16 +264,20 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 		}
 		plan.QualityRestoreDiagnostic = diagnostic
 	}()
-	q := plan.PelicanConfig.Quality
-	// Changing a rule's action does not discard its previous ownership. While
-	// holding the account lock, keep another rule from taking over that scope
-	// until the previous owner's snapshot has been restored.
-	if state.Action == "" {
+	if outcome == "overload" && state.Action != "" && state.Action != "disable_scheduling" {
+		return "action_conflict", nil
+	}
+	restoringSchedule := state.Action == "disable_scheduling" && outcome == "passed" && q.AutoRestore
+	if restoringSchedule && state.StateProbeModel != "" && (!directProbe || plan.ModelID != state.StateProbeModel) {
+		return "inconclusive", nil
+	}
+	// A different owner in this scope prevents both acquisition and recovery.
+	if state.Action == "" || restoringSchedule {
 		var owned bool
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
  SELECT 1 FROM account_quality_states s JOIN scheduled_test_plans p ON p.id=s.plan_id
  WHERE p.account_id=$1 AND p.id<>$2 AND COALESCE(s.state->>'action','')<>''
- AND (s.state->>'action'='enable_bps')=$3)`, plan.AccountID, plan.ID, q.Action == service.QualityActionEnableBPS).Scan(&owned)
+ AND (s.state->>'action'='enable_bps')=$3)`, plan.AccountID, plan.ID, !restoringSchedule && q.Action == service.QualityActionEnableBPS).Scan(&owned)
 		if err != nil {
 			return "", err
 		}
@@ -316,13 +333,22 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 	switch {
 	case outcome == "inconclusive":
 		action = "inconclusive"
-	case outcome == "failed" && state.Action != "":
+	case (outcome == "failed" || outcome == "overload") && state.Action != "":
 		action = "already_quarantined"
-	case outcome == "failed":
+		if outcome == "failed" && state.RetestReason == "overload" && q.RetestRestMinutes == 0 {
+			state.RetestReason, state.RetestAfter = "", nil
+			if err = qualityUpsertState(ctx, tx, plan.ID, state); err != nil {
+				return "", err
+			}
+		}
+	case outcome == "failed" || outcome == "overload":
 		state.Action = q.Action
 		switch q.Action {
 		case "disable_scheduling":
 			if schedulable {
+				if directProbe {
+					state.StateProbeModel = plan.ModelID
+				}
 				_, err = tx.ExecContext(ctx, `UPDATE accounts SET schedulable=false, updated_at=clock_timestamp() WHERE id=$1`, plan.AccountID)
 				changed = true
 				action = "scheduling_disabled"

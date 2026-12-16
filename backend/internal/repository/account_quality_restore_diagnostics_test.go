@@ -43,8 +43,8 @@ func TestQualityRestoreConflictRepeatedManualMembership(t *testing.T) {
 		until := now.Add(time.Duration(round+1) * time.Minute)
 		mock.ExpectBegin()
 		mock.ExpectQuery("SELECT enabled AND updated_at").WithArgs(plan.ID, plan.UpdatedAt, until).WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(true))
-		mock.ExpectQuery("SELECT state FROM account_quality_states").WithArgs(plan.ID).WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow(state))
 		mock.ExpectQuery("SELECT updated_at, schedulable, status FROM accounts").WithArgs(plan.AccountID).WillReturnRows(sqlmock.NewRows([]string{"updated_at", "schedulable", "status"}).AddRow(now, true, "active"))
+		mock.ExpectQuery("SELECT state FROM account_quality_states").WithArgs(plan.ID).WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow(state))
 		mock.ExpectQuery("SELECT COALESCE\\(jsonb_agg").WithArgs(plan.AccountID).WillReturnRows(sqlmock.NewRows([]string{"groups"}).AddRow(`[{"account_id":8,"group_id":21,"priority":50}]`))
 		expectOAuthDegradationGroupBindingsAccount(mock, plan.AccountID, `{}`)
 		mock.ExpectQuery("SELECT EXISTS\\(SELECT 1 FROM groups").WithArgs(int64(21), plan.AccountID).WillReturnRows(sqlmock.NewRows([]string{"exists", "replaced"}).AddRow(true, true))
@@ -111,8 +111,11 @@ func TestQualityRestoreDiagnosticsGroupEvidenceAndNoWrites(t *testing.T) {
 func expectQualityDiagnosticAccount(mock sqlmock.Sqlmock, plan *service.ScheduledTestPlan, until time.Time, state string, status string) {
 	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT enabled AND updated_at").WithArgs(plan.ID, plan.UpdatedAt, until).WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(true))
-	mock.ExpectQuery("SELECT state FROM account_quality_states").WithArgs(plan.ID).WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow(state))
 	mock.ExpectQuery("SELECT updated_at, schedulable, status FROM accounts").WithArgs(plan.AccountID).WillReturnRows(sqlmock.NewRows([]string{"updated_at", "schedulable", "status"}).AddRow(plan.UpdatedAt, false, status))
+	mock.ExpectQuery("SELECT state FROM account_quality_states").WithArgs(plan.ID).WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow(state))
+	if plan.PelicanConfig.Quality.Action == "disable_scheduling" {
+		mock.ExpectQuery("SELECT EXISTS\\( SELECT 1 FROM account_quality_states").WithArgs(plan.AccountID, plan.ID, false).WillReturnRows(sqlmock.NewRows([]string{"owned"}).AddRow(false))
+	}
 }
 
 func TestQualityRestoreDiagnosticsIgnoreUnrelatedAccountVersion(t *testing.T) {
@@ -291,7 +294,6 @@ func TestQualityRestoreDiagnosticsMissingAccountIsNotRestoreConflict(t *testing.
 	until := plan.UpdatedAt.Add(time.Minute)
 	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT enabled AND updated_at").WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(true))
-	mock.ExpectQuery("SELECT state FROM account_quality_states").WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow(`{"action":"remove_groups"}`))
 	mock.ExpectQuery("SELECT updated_at, schedulable, status FROM accounts").WillReturnError(sql.ErrNoRows)
 	mock.ExpectRollback()
 	action, err := NewScheduledTestPlanRepository(db).ApplyQualityOutcome(context.Background(), plan, until, "passed")

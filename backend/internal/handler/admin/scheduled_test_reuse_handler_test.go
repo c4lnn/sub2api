@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"strings"
@@ -27,6 +28,49 @@ func (r *reusePlanRepo) Update(_ context.Context, plan *service.ScheduledTestPla
 	return plan, nil
 }
 
+func TestQualityOverloadRetestAPI(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		value string
+		want  int
+	}{
+		{"", 10}, {"1", 1}, {"17", 17}, {"10080", 10080},
+		{"0", 0}, {"-1", 0}, {"1.5", 0}, {"10081", 0},
+	} {
+		t.Run("minutes_"+tc.value, func(t *testing.T) {
+			old := 29
+			repo := &reusePlanRepo{plan: &service.ScheduledTestPlan{
+				ID: 7, AccountID: 42, ModelID: "test-model", MaxResults: 100, CronExpression: "0 * * * *",
+				PelicanConfig: &service.PelicanTestConfig{Quality: &service.QualityPolicy{Action: "disable_scheduling", OverloadRetestMinutes: &old}},
+			}}
+			h := NewScheduledTestHandler(service.NewScheduledTestService(repo, nil))
+			r := gin.New()
+			r.PUT("/plans/:id", h.Update)
+			field := ""
+			if tc.value != "" {
+				field = `,"overload_retest_minutes":` + tc.value
+			}
+			body := `{"pelican_config":{"question_kind":"candy","prompt":"Question","reasoning_effort":"high","parallel_count":1,"quality":{"action":"disable_scheduling","expected_answer":"42","retest_rest_minutes":2880` + field + `}}}`
+			req := httptest.NewRequest("PUT", "/plans/7", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if tc.want == 0 {
+				require.Equal(t, 400, w.Code, w.Body.String())
+				require.Nil(t, repo.saved)
+				return
+			}
+			require.Equal(t, 200, w.Code, w.Body.String())
+			var returned service.ScheduledTestPlan
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &returned))
+			for _, plan := range []*service.ScheduledTestPlan{repo.saved, &returned} {
+				require.Equal(t, 2880, plan.PelicanConfig.Quality.RetestRestMinutes)
+				require.Equal(t, &tc.want, plan.PelicanConfig.Quality.OverloadRetestMinutes)
+			}
+		})
+	}
+}
+
 func TestQualityReuseUpdateKeepsTargetIdentityAndForwardsOwnershipOption(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, preserve := range []bool{false, true} {
@@ -34,6 +78,8 @@ func TestQualityReuseUpdateKeepsTargetIdentityAndForwardsOwnershipOption(t *test
 			repo := &reusePlanRepo{plan: &service.ScheduledTestPlan{ID: 7, AccountID: 42, ModelID: "test-model", Enabled: false, MaxResults: 100,
 				CronExpression: "*/30 * * * *", PelicanConfig: &service.PelicanTestConfig{QuestionKind: "candy", Prompt: "Question", ReasoningEffort: "high", ParallelCount: 1,
 					Quality: &service.QualityPolicy{Action: "disable_scheduling", ExpectedAnswer: "42"}}}}
+			minutes := 17
+			repo.plan.PelicanConfig.Quality.OverloadRetestMinutes = &minutes
 			h := NewScheduledTestHandler(service.NewScheduledTestService(repo, nil))
 			r := gin.New()
 			r.PUT("/admin/scheduled-test-plans/:id", h.Update)
@@ -47,6 +93,7 @@ func TestQualityReuseUpdateKeepsTargetIdentityAndForwardsOwnershipOption(t *test
 			require.Equal(t, int64(7), repo.saved.ID)
 			require.Equal(t, int64(42), repo.saved.AccountID)
 			require.Equal(t, preserve, repo.saved.PreserveQualityState)
+			require.Equal(t, 17, repo.saved.PelicanConfig.Quality.OverloadRetestIntervalMinutes())
 			require.NotContains(t, w.Body.String(), "preserve_quality_state", "request option is not persisted rule state")
 		})
 	}

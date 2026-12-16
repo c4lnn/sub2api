@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import AccountQualityView from '../AccountQualityView.vue'
+import zhQualityOps from '@/i18n/locales/zh/qualityOps'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import * as accountsAPI from '@/api/admin/accounts'
@@ -151,6 +152,77 @@ describe('quality operations', () => {
     await wrapper.get('#quality-rule-form').trigger('submit'); await flushPromises()
     expect(scheduledTests.create).not.toHaveBeenCalled()
     expect(wrapper.get('.editor-error').text()).toContain('qualityOps.invalidOAuth401MaxRounds')
+    wrapper.unmount()
+  })
+
+  it('validates the first overload retest only while scheduling is disabled', async () => {
+    const plan = rules()[0]
+    vi.mocked(listQualityPlans).mockResolvedValue([plan])
+    const wrapper = mountView(); await flushPromises()
+    await wrapper.get('[data-plan-id="1"] [data-testid="quality-rule-edit"]').trigger('click'); await flushPromises()
+    expect(wrapper.find('#quality-overload-retest').exists()).toBe(false)
+    await wrapper.get('[data-testid="quality-action-disable-scheduling"]').setValue(true)
+    const field = wrapper.get<HTMLInputElement>('#quality-overload-retest')
+    expect(field.element.value).toBe('10')
+    const label = wrapper.get('label[for="quality-overload-retest"]').text()
+    expect(label).toBe('qualityOps.overloadRetest')
+    expect(zhQualityOps.overloadRetest).toBe('过载后首次复测间隔（分钟）')
+    for (const invalid of ['0', '-1', '1.5', '10081', '']) {
+      await field.setValue(invalid)
+      expect(field.attributes('aria-invalid')).toBe('true')
+      expect(wrapper.get('#quality-overload-retest-help [role="alert"]').text()).toBe('qualityOps.invalidOverloadRetest')
+      await wrapper.get('#quality-rule-form').trigger('submit'); await flushPromises()
+      expect(scheduledTests.update).not.toHaveBeenCalled()
+    }
+    await wrapper.get('[data-testid="quality-action-remove-groups"]').setValue(true)
+    expect(wrapper.find('#quality-overload-retest').exists()).toBe(false)
+    await wrapper.get('#quality-rule-form').trigger('submit'); await flushPromises()
+    expect(vi.mocked(scheduledTests.update).mock.calls[0][1].pelican_config!.quality).not.toHaveProperty('overload_retest_minutes')
+    wrapper.unmount()
+  })
+
+  it('saves independent intervals on a legacy rule and refills them for editing, copying and group rules', async () => {
+    const plan = rules()[0], group = groupRule()
+    plan.pelican_config = groupRule().pelican_config
+    const intervals = { retest_rest_minutes: 2880, overload_retest_minutes: 17 }
+    Object.assign(group.pelican_config.quality!, intervals)
+    vi.mocked(listQualityPlans).mockResolvedValue([plan])
+    vi.mocked(listQualityTemplates).mockResolvedValue([group])
+    const wrapper = mountView(); await flushPromises()
+    await wrapper.get('[data-plan-id="1"] [data-testid="quality-rule-edit"]').trigger('click'); await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('#quality-overload-retest').element.value).toBe('10')
+    await wrapper.get('#quality-retest-rest').setValue('2880')
+    await wrapper.get('#quality-overload-retest').setValue('17')
+    await wrapper.get('#quality-rule-form').trigger('submit'); await flushPromises()
+    const config = vi.mocked(scheduledTests.update).mock.calls[0][1].pelican_config!
+    expect(config.quality).toMatchObject(intervals)
+    wrapper.unmount()
+    vi.mocked(listQualityPlans).mockResolvedValue([{ ...plan, pelican_config: config }])
+    for (const button of ['quality-rule-edit', 'quality-rule-copy', 'quality-template-edit']) {
+      const reopened = mountView(); await flushPromises()
+      await reopened.get(`[data-testid="${button}"]`).trigger('click'); await flushPromises()
+      expect(reopened.get<HTMLInputElement>('#quality-retest-rest').element.value).toBe('2880')
+      expect(reopened.get<HTMLInputElement>('#quality-overload-retest').element.value).toBe('17')
+      if (button === 'quality-template-edit') {
+        await reopened.get('#quality-rule-form').trigger('submit'); await flushPromises()
+        expect(vi.mocked(updateQualityTemplate).mock.calls[0][1].pelican_config!.quality).toMatchObject(intervals)
+      }
+      reopened.unmount()
+    }
+  })
+
+  it('opens and saves custom overload settings in a reusable preset', async () => {
+    const saved = preset()
+    Object.assign(saved.pelican_config.quality!, { action: 'disable_scheduling', retest_rest_minutes: 2880, overload_retest_minutes: 24 })
+    vi.mocked(listQualityPresets).mockResolvedValue([saved]); vi.mocked(updateQualityPreset).mockResolvedValue(saved)
+    const wrapper = mountView(); await flushPromises()
+    await wrapper.get('[data-testid="quality-create-rule"]').trigger('click'); await flushPromises()
+    await wrapper.get('[data-testid="quality-preset-select"]').setValue('17')
+    await wrapper.get('[data-testid="quality-edit-preset"]').trigger('click'); await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('#quality-overload-retest').element.value).toBe('24')
+    await wrapper.get('#quality-overload-retest').setValue('17')
+    await wrapper.get('#quality-rule-form').trigger('submit'); await flushPromises()
+    expect(vi.mocked(updateQualityPreset).mock.calls[0][1].pelican_config!.quality).toMatchObject({ retest_rest_minutes: 2880, overload_retest_minutes: 17 })
     wrapper.unmount()
   })
 
@@ -1101,10 +1173,11 @@ describe('quality operations', () => {
     expect(wrapper.find('[data-testid="quality-trigger-5xx"]').exists()).toBe(false)
     await wrapper.get('[data-testid="quality-bulk-field-action"]').setValue(true)
     await wrapper.get('input[value="disable_scheduling"]').setValue(true)
+    await wrapper.get('#quality-overload-retest').setValue('17')
     await wrapper.get('#quality-rule-form').trigger('submit'); await flushPromises()
     for (const [id, trigger] of [[1, true], [2, false]]) {
       expect(scheduledTests.update).toHaveBeenCalledWith(id, expect.objectContaining({
-        pelican_config: expect.objectContaining({ quality: expect.objectContaining({ action: 'disable_scheduling', trigger_on_upstream_5xx: trigger }) }),
+        pelican_config: expect.objectContaining({ quality: expect.objectContaining({ action: 'disable_scheduling', trigger_on_upstream_5xx: trigger, overload_retest_minutes: 17 }) }),
       }))
     }
     wrapper.unmount()
@@ -1888,6 +1961,24 @@ describe('quality operations', () => {
     expect(summary).toContain('qualityOps.cooldownUnconfirmed')
     expect(summary).not.toContain('qualityOps.cooldownNotRecorded')
     expect(summary).not.toContain('qualityOps.cooldownApplied')
+    wrapper.unmount()
+  })
+
+  it.each(['scheduling_disabled', 'already_quarantined', 'inconclusive'])('shows upstream overload separately from the actual action %s', async action => {
+    const plan = rules()[0]
+    plan.pelican_config = groupRule().pelican_config
+    const result = { id: 8, status: 'failed', error_message: 'state_overload', quality_action: action, pelican_config: plan.pelican_config,
+      plan_id: plan.id, latency_ms: 12, started_at: '', finished_at: '', created_at: '',
+      response_text: '判定：上游过载\n续接 HTTP 200', quality_judgment: { verdict: 'unknown' as const, reason: 'state_overload' } }
+    vi.mocked(listQualityPlans).mockResolvedValue([plan])
+    vi.mocked(scheduledTests.listResults).mockResolvedValue([result])
+    vi.mocked(scheduledTests.getResult).mockResolvedValue(result)
+    const wrapper = mountView(); await flushPromises()
+    await wrapper.get('[data-plan-id="1"] .rule-actions button').trigger('click'); await flushPromises()
+    expect(wrapper.get('.result-navigation button').text()).toContain('qualityOps.probeOverload')
+    expect(wrapper.get('[data-testid="quality-result-badge"]').text()).toBe('qualityOps.probeOverload')
+    expect(wrapper.get('pre').text()).toContain(result.response_text)
+    expect(wrapper.get('.action-explanation').text()).toContain(`qualityOps.actionHelp.${action}`)
     wrapper.unmount()
   })
 

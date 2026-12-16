@@ -248,7 +248,11 @@ func TestQualityTemplateCoversMatchingAndLaterAccounts(t *testing.T) {
 	)
 	svc := newTemplateService(plans, templates)
 
-	template, created, err := svc.CreateQualityTemplate(context.Background(), probeTemplate())
+	input := probeTemplate()
+	minutes := 17
+	input.PelicanConfig.Quality.RetestRestMinutes = 2880
+	input.PelicanConfig.Quality.OverloadRetestMinutes = &minutes
+	template, created, err := svc.CreateQualityTemplate(context.Background(), input)
 	require.NoError(t, err)
 	require.Equal(t, 1, created)
 	require.Equal(t, QualityRuleAccountFilter{Group: "7", Statuses: []string{"active"}}, templates.filters[0])
@@ -275,6 +279,11 @@ func TestQualityTemplateCoversMatchingAndLaterAccounts(t *testing.T) {
 	// Each plan owns its config: editing one never leaks into another.
 	byAccount := plansByAccount(plans)
 	require.NotSame(t, byAccount[1].PelicanConfig, byAccount[5].PelicanConfig)
+	for _, cfg := range []*PelicanTestConfig{template.PelicanConfig, first.PelicanConfig, byAccount[5].PelicanConfig} {
+		require.Equal(t, 2880, cfg.Quality.RetestRestMinutes)
+		require.Equal(t, 17, cfg.Quality.OverloadRetestIntervalMinutes())
+	}
+	require.NotSame(t, first.PelicanConfig.Quality.OverloadRetestMinutes, byAccount[5].PelicanConfig.Quality.OverloadRetestMinutes)
 
 	// A rule the admin deletes by hand is not recreated.
 	require.NoError(t, svc.DeletePlan(context.Background(), byAccount[5].ID))

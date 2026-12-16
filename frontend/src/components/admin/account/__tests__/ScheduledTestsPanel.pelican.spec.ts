@@ -67,6 +67,7 @@ describe('shared scheduled test plans for Pelican', () => {
     const probe = { prompt: '', reasoning_effort: 'medium', parallel_count: 1, question_kind: 'state_probe' }
     vi.mocked(adminAPI.scheduledTests.listByAccount).mockResolvedValue([{ ...plan, auto_recover: false, pelican_config: probe }] as any)
     vi.mocked(adminAPI.scheduledTests.listResults).mockResolvedValue([
+      { id: 4, plan_id: 4, status: 'failed', error_message: 'state_overload', response_text: '判定：上游过载', pelican_config: probe },
       { id: 3, plan_id: 4, status: 'failed', error_message: 'state_degraded', response_text: '', pelican_config: probe },
       { id: 2, plan_id: 4, status: 'failed', error_message: 'state_probe_inconclusive: network', response_text: '', pelican_config: probe },
       { id: 1, plan_id: 4, status: 'success', error_message: '', response_text: '', pelican_config: probe }
@@ -74,6 +75,7 @@ describe('shared scheduled test plans for Pelican', () => {
     const wrapper = mountPanel(); await flushPromises()
     expect(wrapper.find('[data-testid="state-probe-plan-badge"]').exists()).toBe(true)
     expect(wrapper.findAll('[data-testid="result-status"]').map(badge => badge.text())).toEqual([
+      'admin.accounts.pelicanTest.probe.verdictOverload',
       'admin.accounts.pelicanTest.probe.verdictDegraded',
       'admin.accounts.pelicanTest.probe.verdictInconclusive',
       'admin.accounts.pelicanTest.probe.verdictHealthy'

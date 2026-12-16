@@ -2279,6 +2279,7 @@ export default {
           empty: 'Click "Start probe test" and the result will appear here.',
           verdictHealthy: 'Full capability',
           verdictDegraded: 'Degraded',
+          verdictOverload: 'Upstream overload',
           verdictInconclusive: 'Inconclusive',
           reason: 'Explanation',
           failure: 'Failure',

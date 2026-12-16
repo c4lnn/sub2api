@@ -47,6 +47,10 @@ func reusableQualityConfig(source *PelicanTestConfig) (*PelicanTestConfig, error
 		RemoveModels: append([]string(nil), q.RemoveModels...), RecoveryConcurrency: q.RecoveryConcurrency,
 		AutoRestore: q.AutoRestore, RetestRestMinutes: q.RetestRestMinutes,
 	}
+	if action == "disable_scheduling" {
+		minutes := q.OverloadRetestIntervalMinutes()
+		policy.OverloadRetestMinutes = &minutes
+	}
 	if q.Judge != nil {
 		judge := *q.Judge
 		policy.Judge = &judge

@@ -311,9 +311,39 @@ func TestProbeOpenAICodexStateFailedStreamIsNotDegraded(t *testing.T) {
 		stateProbeReply{status: http.StatusOK, state: "ticket-2", body: stateProbeFailedStream},
 	)
 	require.Equal(t, OpenAICodexStateInconclusive, result.Verdict)
-	require.Equal(t, OpenAICodexStateFailureStreamError, result.Failure)
+	require.Equal(t, OpenAICodexStateFailureOverload, result.Failure)
 	require.False(t, result.NewTicket)
 	require.Contains(t, result.Detail, "overloaded")
+}
+
+func TestProbeOpenAICodexStateOverloadEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"code", 503, `{"error":{"code":"server_is_overloaded","message":"busy"}}`},
+		{"message beyond detail limit", 500, `{"message":"` + strings.Repeat("x", 320) + `OvErLoAd"}`},
+		{"plain text", 502, "Our servers are currently overloaded."},
+		{"error type", 200, `data: {"type":"error","error":{"type":"OVERLOAD"}}`},
+		{"failed code", 200, `data: {"type":"response.failed","response":{"error":{"code":"OverLoaded","message":"busy"}}}`},
+		{"incomplete message", 200, `data: {"type":"response.incomplete","response":{"error":{"message":"server OVERLOAD"}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failure := stateProbeReply{status: tc.status, state: "new-ticket", body: tc.body}
+			mint, upstream := runStateProbe(t, stateProbeAccount(), failure)
+			require.Len(t, upstream.calls, 1)
+			require.False(t, mint.Minted)
+			require.Contains(t, mint.Reason, "打票")
+			cont, _ := runStateProbe(t, stateProbeAccount(), stateProbeMint("ticket-1"), failure)
+			require.Contains(t, cont.Reason, "续接")
+			for _, result := range []*OpenAICodexStateProbeResult{mint, cont} {
+				require.Equal(t, OpenAICodexStateInconclusive, result.Verdict)
+				require.Equal(t, OpenAICodexStateFailureOverload, result.Failure)
+				require.False(t, result.NewTicket)
+			}
+		})
+	}
 }
 
 func TestProbeOpenAICodexStateNetworkError(t *testing.T) {

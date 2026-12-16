@@ -104,6 +104,14 @@ func (r *scheduledTestPlanRepository) Update(ctx context.Context, plan *service.
 	if err != nil {
 		return nil, err
 	}
+	// Editing the cron or either interval must not move a pending first probe.
+	if state.RetestReason == "overload" && state.RetestAfter != nil && state.RetestAfter.After(time.Now()) &&
+		updated.Enabled && updated.PelicanConfig != nil && updated.PelicanConfig.Quality != nil && updated.PelicanConfig.Quality.Action == "disable_scheduling" {
+		if _, err = tx.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=$2 WHERE id=$1`, plan.ID, state.RetestAfter); err != nil {
+			return nil, err
+		}
+		updated.NextRunAt = state.RetestAfter
+	}
 	// Importing configuration cannot implicitly undo account restrictions or
 	// discard their ownership. Incompatible live isolation still rejects below.
 	if !plan.PreserveQualityState && updated.PelicanConfig != nil && updated.PelicanConfig.Quality != nil &&
@@ -405,7 +413,7 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
    AND ($8::timestamptz IS NULL OR last_run_at IS NULL OR last_run_at < $8 OR pelican_config->'quality'->>'action'='remove_models')))
  AND (running_until IS NULL OR running_until < $2) AND updated_at = $5 AND next_run_at = $6
  AND NOT EXISTS (SELECT 1 FROM account_quality_states rest WHERE rest.plan_id=scheduled_test_plans.id
- AND COALESCE((pelican_config->'quality'->>'retest_rest_minutes')::int,0)>0
+ AND (rest.state->>'retest_reason'='overload' OR COALESCE((pelican_config->'quality'->>'retest_rest_minutes')::int,0)>0)
  AND (rest.state->>'retest_after')::timestamptz>$2)
  AND EXISTS (SELECT 1 FROM accounts WHERE accounts.id = account_id AND deleted_at IS NULL)
  AND NOT EXISTS (SELECT 1 FROM scheduled_test_plans other WHERE other.account_id = scheduled_test_plans.account_id
@@ -416,15 +424,14 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
 		return false, err
 	}
 	var bpsRecoveryPending bool
+	var probeModel string
+	var episode int64
 	if claimed && plan.PelicanConfig != nil && plan.PelicanConfig.Quality != nil {
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT 1 FROM account_quality_states WHERE plan_id=$1 AND state->>'action'=$2)`,
-			plan.ID, service.QualityActionEnableBPS).Scan(&bpsRecoveryPending); err != nil {
-			return false, err
-		}
-	}
-	if claimed && plan.PelicanConfig != nil && plan.PelicanConfig.Quality != nil && plan.PelicanConfig.Quality.Action == service.QualityActionRemoveModel {
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT (state->>'quality_5xx_episode')::bigint FROM account_quality_states WHERE plan_id=$1),0)`, plan.ID).Scan(&plan.Quality5xxEpisode); err != nil {
+		err = tx.QueryRowContext(ctx, `SELECT COALESCE(state->>'action'=$2,false),
+ CASE WHEN state->>'action'='disable_scheduling' THEN COALESCE(state->>'state_probe_model','') ELSE '' END,
+ COALESCE((state->>'quality_5xx_episode')::bigint,0) FROM account_quality_states WHERE plan_id=$1`,
+			plan.ID, service.QualityActionEnableBPS).Scan(&bpsRecoveryPending, &probeModel, &episode)
+		if err != nil && err != sql.ErrNoRows {
 			return false, err
 		}
 	}
@@ -441,6 +448,8 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
 		// never to an earlier in-memory selection or an input configuration.
 		plan.ManualQualityRun = manualQualityRun
 		plan.ManualQualityRunID = manualQualityRunID
+		plan.StateProbeRetestModel = probeModel
+		plan.Quality5xxEpisode = episode
 	}
 	if claimed && plan.PelicanConfig != nil {
 		config := *plan.PelicanConfig
