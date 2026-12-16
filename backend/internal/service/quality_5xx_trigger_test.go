@@ -343,7 +343,9 @@ func TestQuality5xxRetestRequiresOriginalDirectProbe(t *testing.T) {
 			upstream := &stateProbeUpstream{replies: []stateProbeReply{stateProbeMint("same"), tc.reply}}
 			probe := stateProbeTestService(upstream)
 			if tc.bps {
-				probe.accountRepo.(*stateProbeAccountRepo).account.Extra = map[string]any{"openai_excel_bps": true}
+				repo, ok := probe.accountRepo.(*stateProbeAccountRepo)
+				require.True(t, ok, "unexpected account repository type %T", probe.accountRepo)
+				repo.account.Extra = map[string]any{"openai_excel_bps": true}
 			}
 			plan := pelicanPlan()
 			plan.AccountID, plan.TriggerSource = 7, tc.source
