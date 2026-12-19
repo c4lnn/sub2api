@@ -4,12 +4,23 @@
  * browser; use a new ID to announce the feature again in a later release.
  */
 export const NEW_FEATURE_NOTICES = {
+  announcementHeader: 'announcement-header-ticker-v1',
+  publicTransit: 'public-transit-v1',
+  codexVideoReadBridge: 'codex-video-read-bridge-v1',
+  codexVideoReadAudio: 'codex-video-read-audio-v1',
   usageDiscountPreview: 'usage-discount-preview-20261214',
  companyCollaboration: 'company-teams-subsites-20261211',
+  teamWorkspace: 'team-workspace-20261216',
+  teamRequests: 'team-access-requests-20261216',
+  teamActivity: 'team-activity-20261216',
+  teamMemberPolicy: 'team-member-policy-20261216',
+  teamReports: 'team-usage-and-ledger-exports-20261216',
+  teamDepositReview: 'team-deposit-review-20261218',
   persistentProbe: 'iq-persistent-probe-v1',
   geminiUpstreamProtocols: 'gemini-multiple-upstream-protocols-20261211',
   loadBalancer: 'current-site-load-balancer-controller-v1',
   loadBalancerWorkerManagement: 'load-balancer-web-maintenance-v1',
+  loadBalancerDrain: 'load-balancer-drain-decisions-v1',
   loadBalancerForceUpgrade: 'load-balancer-force-upgrade-initial-announcement',
   poolErrorGuard: 'account-pool-error-rate-threshold-20261210',
   balanceMergeSettlement: 'balance-merge-settlement-v1',
@@ -48,6 +59,7 @@ export const NEW_FEATURE_NOTICES = {
   usageUsernameColumn: 'usage-username-column-20261129',
   managementMCP: 'management-mcp-20261129',
   oauthApplications: 'oauth-applications-20261215',
+  oauthAppIcons: 'oauth-app-icons-20261215',
   imageSafetyRecords: 'image-safety-records-20261129',
 
   apiKeyMultiGroupPolicy: 'api-key-multi-group-policy-v1',
@@ -57,6 +69,8 @@ export const NEW_FEATURE_NOTICES = {
   headerOverrideVariables: 'header-override-identity-variables',
   domesticRouteAutoSchedule: 'domestic-route-auto-schedule',
   modelPlazaCurrency: 'model-plaza-display-currency-20261121',
+  modelPlazaMode: 'model-plaza-v2-initial-announcement',
+  modelPlazaPerformance: 'model-plaza-group-performance-v1',
   exaSearch: 'exa-search-provider',
   claudeWindowCost: 'claude-window-cost-estimate',
   openaiVideos: 'openai-videos-endpoint-capability',
@@ -166,4 +180,6 @@ export const NEW_FEATURE_NOTICES = {
   nativeCNPlatforms: 'native-mimo-doubao-hunyuan-platforms-v1',
   openaiRelayIgnoreDefaultTier: 'openai-relay-ignore-default-tier-v1',
   openaiAutoResetWindows: 'openai-auto-reset-windows-v1',
+  globalPriceCatalog: 'global-model-price-catalog-v1',
+  catfkRecharge: 'native-catfk-recharge-v1',
 } as const

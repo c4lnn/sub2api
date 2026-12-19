@@ -440,6 +440,8 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		return nil, fmt.Errorf("marshal table page size options: %w", err)
 	}
 	updates[SettingKeyTablePageSizeOptions] = string(tablePageSizeOptionsJSON)
+	updates[SettingKeyCatfkEnabled] = strconv.FormatBool(settings.CatfkEnabled)
+	updates[SettingKeyCatfkShopURL] = settings.CatfkShopURL
 	updates[SettingKeyCustomMenuItems] = settings.CustomMenuItems
 	updates[SettingKeyCustomEndpoints] = settings.CustomEndpoints
 
@@ -527,6 +529,8 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 
 	// Available channels feature switch
 	updates[SettingKeyAvailableChannelsEnabled] = strconv.FormatBool(settings.AvailableChannelsEnabled)
+	updates[SettingKeyPublicTransitEnabled] = strconv.FormatBool(settings.PublicTransitEnabled)
+	updates[SettingKeyPublicTransitPageEnabled] = strconv.FormatBool(settings.PublicTransitEnabled && settings.PublicTransitPageEnabled)
 
 	// Pelican showcase switch + gallery limits
 	updates[SettingKeyPelicanShowcaseEnabled] = strconv.FormatBool(settings.PelicanShowcaseEnabled)
@@ -544,7 +548,9 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 
 	// Model plaza feature switches + description
 	updates[SettingKeyModelPlazaEnabled] = strconv.FormatBool(settings.ModelPlazaEnabled)
+	updates[SettingKeyModelPlazaMode] = normalizeModelPlazaMode(settings.ModelPlazaMode)
 	updates[SettingKeyModelPlazaRequireAuth] = strconv.FormatBool(settings.ModelPlazaRequireAuth)
+	updates[SettingKeyModelPlazaPerformanceEnabled] = strconv.FormatBool(settings.ModelPlazaPerformanceEnabled)
 	updates[SettingKeyModelPlazaDescription] = settings.ModelPlazaDescription
 	if settings.ModelPlazaUSDToCNYRate == 0 {
 		settings.ModelPlazaUSDToCNYRate = defaultModelPlazaUSDToCNYRate

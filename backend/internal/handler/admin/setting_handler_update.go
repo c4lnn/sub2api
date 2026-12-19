@@ -190,6 +190,8 @@ type UpdateSettingsRequest struct {
 	PurchaseSubscriptionURL     *string               `json:"purchase_subscription_url"`
 	TableDefaultPageSize        int                   `json:"table_default_page_size"`
 	TablePageSizeOptions        []int                 `json:"table_page_size_options"`
+	CatfkEnabled                *bool                 `json:"catfk_enabled"`
+	CatfkShopURL                *string               `json:"catfk_shop_url"`
 	CustomMenuItems             *[]dto.CustomMenuItem `json:"custom_menu_items"`
 	CustomEndpoints             *[]dto.CustomEndpoint `json:"custom_endpoints"`
 
@@ -385,6 +387,8 @@ type UpdateSettingsRequest struct {
 
 	// Available Channels feature switch (user-facing)
 	AvailableChannelsEnabled *bool `json:"available_channels_enabled"`
+	PublicTransitEnabled     *bool `json:"public_transit_enabled"`
+	PublicTransitPageEnabled *bool `json:"public_transit_page_enabled"`
 
 	// Pelican showcase switch + gallery limits (user-facing)
 	PelicanShowcaseEnabled *bool                          `json:"pelican_showcase_enabled"`
@@ -396,11 +400,13 @@ type UpdateSettingsRequest struct {
 	APIKeyGroupQualityRoutingEnabled *bool `json:"api_key_group_quality_routing_enabled"`
 
 	// Model Plaza feature switches + description
-	ModelPlazaEnabled      *bool                               `json:"model_plaza_enabled"`
-	ModelPlazaRequireAuth  *bool                               `json:"model_plaza_require_auth"`
-	ModelPlazaDescription  *string                             `json:"model_plaza_description"`
-	ModelPlazaUSDToCNYRate *float64                            `json:"model_plaza_usd_to_cny_rate" binding:"omitempty,gt=0"`
-	ModelPlazaCurrency     *service.ModelPlazaCurrencySettings `json:"model_plaza_currency"`
+	ModelPlazaEnabled            *bool                               `json:"model_plaza_enabled"`
+	ModelPlazaMode               string                              `json:"model_plaza_mode"`
+	ModelPlazaRequireAuth        *bool                               `json:"model_plaza_require_auth"`
+	ModelPlazaPerformanceEnabled bool                                `json:"model_plaza_performance_enabled"`
+	ModelPlazaDescription        *string                             `json:"model_plaza_description"`
+	ModelPlazaUSDToCNYRate       *float64                            `json:"model_plaza_usd_to_cny_rate" binding:"omitempty,gt=0"`
+	ModelPlazaCurrency           *service.ModelPlazaCurrencySettings `json:"model_plaza_currency"`
 
 	// Plugin management menu visibility switch; plugin runtime is unaffected.
 	PluginManagementEnabled *bool `json:"plugin_management_enabled"`
@@ -670,6 +676,18 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	previousSettings, err := h.settingService.GetAllSettings(c.Request.Context())
 	if err != nil {
 		response.ErrorFrom(c, err)
+		return
+	}
+	if _, skip := omitted[service.SettingKeyModelPlazaPerformanceEnabled]; skip {
+		req.ModelPlazaPerformanceEnabled = previousSettings.ModelPlazaPerformanceEnabled
+	} else if string(sentFields[service.SettingKeyModelPlazaPerformanceEnabled]) == "null" {
+		response.BadRequest(c, "model_plaza_performance_enabled must be a boolean")
+		return
+	}
+	if _, skip := omitted[service.SettingKeyModelPlazaMode]; skip {
+		req.ModelPlazaMode = previousSettings.ModelPlazaMode
+	} else if req.ModelPlazaMode != service.ModelPlazaModeV1 && req.ModelPlazaMode != service.ModelPlazaModeV2 {
+		response.BadRequest(c, "model_plaza_mode must be v1 or v2")
 		return
 	}
 	previousAuthSourceDefaults, err := h.settingService.GetAuthSourceDefaultSettings(c.Request.Context())
@@ -1514,6 +1532,18 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		maxMenuItemIDLen      = 32
 	)
 
+	catfkEnabled := previousSettings.CatfkEnabled
+	if req.CatfkEnabled != nil {
+		catfkEnabled = *req.CatfkEnabled
+	}
+	catfkShopURL := previousSettings.CatfkShopURL
+	if req.CatfkShopURL != nil {
+		catfkShopURL = strings.TrimSuffix(strings.TrimSpace(*req.CatfkShopURL), "/")
+		if catfkShopURL != "" && !service.ValidCatfkShopURL(catfkShopURL) {
+			response.BadRequest(c, "Invalid Catfk shop URL")
+			return
+		}
+	}
 	customMenuJSON := previousSettings.CustomMenuItems
 	if req.CustomMenuItems != nil {
 		items := *req.CustomMenuItems
@@ -1921,6 +1951,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PurchaseSubscriptionURL:                purchaseURL,
 		TableDefaultPageSize:                   req.TableDefaultPageSize,
 		TablePageSizeOptions:                   req.TablePageSizeOptions,
+		CatfkEnabled:                           catfkEnabled,
+		CatfkShopURL:                           catfkShopURL,
 		CustomMenuItems:                        customMenuJSON,
 		CustomEndpoints:                        customEndpointsJSON,
 		DefaultConcurrency:                     req.DefaultConcurrency,
@@ -2526,12 +2558,26 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.SubscriptionEnabled
 		}(),
+		PublicTransitEnabled: func() bool {
+			if req.PublicTransitEnabled != nil {
+				return *req.PublicTransitEnabled
+			}
+			return previousSettings.PublicTransitEnabled
+		}(),
+		PublicTransitPageEnabled: func() bool {
+			if req.PublicTransitPageEnabled != nil {
+				return *req.PublicTransitPageEnabled
+			}
+			return previousSettings.PublicTransitPageEnabled
+		}(),
 		ModelPlazaEnabled: func() bool {
 			if req.ModelPlazaEnabled != nil {
 				return *req.ModelPlazaEnabled
 			}
 			return previousSettings.ModelPlazaEnabled
 		}(),
+		ModelPlazaMode:               req.ModelPlazaMode,
+		ModelPlazaPerformanceEnabled: req.ModelPlazaPerformanceEnabled,
 		ModelPlazaRequireAuth: func() bool {
 			if req.ModelPlazaRequireAuth != nil {
 				return *req.ModelPlazaRequireAuth
@@ -2907,6 +2953,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PurchaseSubscriptionURL:                                updatedSettings.PurchaseSubscriptionURL,
 		TableDefaultPageSize:                                   updatedSettings.TableDefaultPageSize,
 		TablePageSizeOptions:                                   updatedSettings.TablePageSizeOptions,
+		CatfkEnabled:                                           updatedSettings.CatfkEnabled,
+		CatfkShopURL:                                           updatedSettings.CatfkShopURL,
 		CustomMenuItems:                                        dto.ParseCustomMenuItems(updatedSettings.CustomMenuItems),
 		CustomEndpoints:                                        dto.ParseCustomEndpoints(updatedSettings.CustomEndpoints),
 		DefaultConcurrency:                                     updatedSettings.DefaultConcurrency,
@@ -3055,13 +3103,17 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		SubscriptionEnabled:              updatedSettings.SubscriptionEnabled,
 		APIKeyMultiGroupEnabled:          updatedSettings.APIKeyMultiGroupEnabled,
 		APIKeyGroupQualityRoutingEnabled: updatedSettings.APIKeyGroupQualityRoutingEnabled,
+		PublicTransitEnabled:             updatedSettings.PublicTransitEnabled,
+		PublicTransitPageEnabled:         updatedSettings.PublicTransitPageEnabled,
 
-		ModelPlazaEnabled:       updatedSettings.ModelPlazaEnabled,
-		ModelPlazaRequireAuth:   updatedSettings.ModelPlazaRequireAuth,
-		ModelPlazaDescription:   updatedSettings.ModelPlazaDescription,
-		ModelPlazaUSDToCNYRate:  updatedSettings.ModelPlazaUSDToCNYRate,
-		ModelPlazaCurrency:      updatedSettings.ModelPlazaCurrency,
-		PluginManagementEnabled: updatedSettings.PluginManagementEnabled,
+		ModelPlazaEnabled:            updatedSettings.ModelPlazaEnabled,
+		ModelPlazaMode:               updatedSettings.ModelPlazaMode,
+		ModelPlazaRequireAuth:        updatedSettings.ModelPlazaRequireAuth,
+		ModelPlazaPerformanceEnabled: updatedSettings.ModelPlazaPerformanceEnabled,
+		ModelPlazaDescription:        updatedSettings.ModelPlazaDescription,
+		ModelPlazaUSDToCNYRate:       updatedSettings.ModelPlazaUSDToCNYRate,
+		ModelPlazaCurrency:           updatedSettings.ModelPlazaCurrency,
+		PluginManagementEnabled:      updatedSettings.PluginManagementEnabled,
 
 		SupportTicketEnabled: updatedSettings.SupportTicketEnabled,
 		SupportTicket:        updatedSettings.SupportTicket,

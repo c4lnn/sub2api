@@ -504,6 +504,11 @@ GET	/api/v1/admin/plugins/:id/status	secret	admin	none	false	true	-
 POST	/api/v1/admin/plugins/:id/test	secret	admin	route	false	true	-
 POST	/api/v1/admin/plugins/:id/ui-session	secret	admin	none	false	true	-
 POST	/api/v1/admin/plugins/upload	secret	admin	route	false	true	-
+GET	/api/v1/admin/price-catalog	read	admin	none	false	true	-
+POST	/api/v1/admin/price-catalog/apply	write	admin	none	false	true	-
+PUT	/api/v1/admin/price-catalog/model	write	admin	none	false	true	-
+POST	/api/v1/admin/price-catalog/preview	write	admin	none	false	true	-
+PUT	/api/v1/admin/price-catalog/source	write	admin	none	false	true	-
 GET	/api/v1/admin/priority-scheduling/analysis	read	admin	none	false	true	-
 GET	/api/v1/admin/priority-scheduling/config	read	admin	none	false	true	-
 PUT	/api/v1/admin/priority-scheduling/config	write	admin	none	false	true	-
@@ -743,6 +748,7 @@ GET	/api/v1/admin/system/load-balancer/releases	read	admin	none	false	true	-
 POST	/api/v1/admin/system/load-balancer/refresh	write	admin	none	false	true	-
 POST	/api/v1/admin/system/load-balancer/tasks	dangerous	admin	none	false	true	-
 POST	/api/v1/admin/system/load-balancer/tasks/:id/cancel	write	admin	none	false	true	-
+POST	/api/v1/admin/system/load-balancer/tasks/:id/drain-decision	write	admin	none	false	true	-
 POST	/api/v1/admin/system/load-balancer/tasks/:id/reconcile	write	admin	none	false	true	-
 GET	/api/v1/admin/system/version	read	admin	none	false	true	system.read
 GET	/api/v1/admin/tls-fingerprint-profiles	read	admin	none	true	true	-
@@ -798,6 +804,8 @@ POST	/api/v1/admin/users/:id/platform-quotas/reset	write	admin	none	false	true	u
 POST	/api/v1/admin/users/:id/replace-group	write	admin	none	false	true	-
 GET	/api/v1/admin/users/:id/rpm-status	read	admin	none	false	true	users.read
 GET	/api/v1/admin/users/:id/subscriptions	read	admin	none	false	true	subscriptions.read
+GET	/api/v1/admin/users/:id/team-deposit-review	read	admin	none	false	false	-
+POST	/api/v1/admin/users/:id/team-deposit-review	dangerous	admin	route	false	false	-
 GET	/api/v1/admin/users/:id/usage	read	admin	none	false	true	usage.read
 POST	/api/v1/admin/users/batch-concurrency	write	admin	none	false	true	-
 POST	/api/v1/admin/users/batch-limits	write	admin	none	false	true	-
