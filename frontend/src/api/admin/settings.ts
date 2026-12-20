@@ -11,6 +11,7 @@ import type {
   CustomEndpoint,
   CustomMenuItem,
   LoginAgreementDocument,
+  ModelPlazaMode,
   NotifyEmailEntry,
 } from "@/types";
 import type { RechargeBonusTier } from "@/utils/rechargeBonus";
@@ -720,6 +721,8 @@ export interface SystemSettings {
   web_search_emulation_enabled?: boolean;
 
   // Payment configuration
+  catfk_enabled?: boolean;
+  catfk_shop_url?: string;
   payment_enabled: boolean;
   risk_control_enabled: boolean;
 
@@ -812,9 +815,13 @@ export interface SystemSettings {
   subscription_enabled: boolean;
   api_key_multi_group_enabled?: boolean;
   api_key_group_quality_routing_enabled?: boolean;
+  public_transit_enabled: boolean;
+  public_transit_page_enabled: boolean;
 
   // Model Plaza feature switches + description
   model_plaza_enabled: boolean;
+  model_plaza_mode?: ModelPlazaMode;
+  model_plaza_performance_enabled?: boolean;
   model_plaza_require_auth: boolean;
   model_plaza_description: string;
   model_plaza_usd_to_cny_rate?: number;
@@ -1110,6 +1117,8 @@ export interface UpdateSettingsRequest {
   codex_cli_only_allow_app_server_clients?: boolean;
   codex_cli_only_engine_fingerprint_signals?: string;
   // Payment configuration
+  catfk_enabled?: boolean;
+  catfk_shop_url?: string;
   payment_enabled?: boolean;
   risk_control_enabled?: boolean;
 
@@ -1188,9 +1197,13 @@ export interface UpdateSettingsRequest {
   subscription_enabled?: boolean;
   api_key_multi_group_enabled?: boolean;
   api_key_group_quality_routing_enabled?: boolean;
+  public_transit_enabled?: boolean;
+  public_transit_page_enabled?: boolean;
 
   // Model Plaza feature switches + description
   model_plaza_enabled?: boolean;
+  model_plaza_mode?: ModelPlazaMode;
+  model_plaza_performance_enabled?: boolean;
   model_plaza_require_auth?: boolean;
   model_plaza_description?: string;
   model_plaza_usd_to_cny_rate?: number;

@@ -205,6 +205,7 @@ issues/
 /plugins/
 
 !docs/codex-ticket-pinning.md
+!docs/codex-video-read.md
 
 !docs/account-auto-config.md
 
@@ -271,3 +272,4 @@ tools/local-worker/
 !docs/gemini-upstream-protocols.md
 
 openspec/
+!docs/pricing/

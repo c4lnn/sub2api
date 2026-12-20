@@ -21,15 +21,9 @@ export interface MonitorTimelinePoint {
   checked_at: string
 }
 
-export interface UserMonitorView {
-  id: number
+export interface UserMonitorSnapshot {
   name: string
   provider: Provider
-  group_name: string
-  display_group_id: number
-  display_group_name: string
-  display_group_sort_order: number
-  sort_order: number
   primary_model: string
   primary_status: MonitorStatus
   primary_latency_ms: number | null
@@ -42,6 +36,15 @@ export interface UserMonitorView {
    * 服务端才会下发（关闭时服务端已剥离，前端 flag 仅作纵深防御）。
    */
   latest_quota?: MonitorQuotaSnapshot | null
+}
+
+export interface UserMonitorView extends UserMonitorSnapshot {
+  id: number
+  group_name: string
+  display_group_id: number
+  display_group_name: string
+  display_group_sort_order: number
+  sort_order: number
 }
 
 export interface UserMonitorListResponse {

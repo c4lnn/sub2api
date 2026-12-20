@@ -73,7 +73,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { UserMonitorView } from '@/api/channelMonitor'
+import type { UserMonitorSnapshot } from '@/api/channelMonitor'
 import {
   useChannelMonitorFormat,
   providerGradient,
@@ -100,10 +100,10 @@ const PROVIDER_TINT: Record<string, string> = {
 }
 
 const props = defineProps<{
-  item: UserMonitorView
+  item: UserMonitorSnapshot
   window: '7d' | '15d' | '30d'
   availabilityValue: number | null
-  countdownSeconds: number
+  countdownSeconds?: number | null
 }>()
 
 const emit = defineEmits<{
