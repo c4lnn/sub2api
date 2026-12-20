@@ -183,18 +183,24 @@ func (r *scheduledTestPlanRepository) Delete(ctx context.Context, id int64) erro
 	} else if err != nil {
 		return err
 	}
-	if err := deleteScheduledTestPlanTx(ctx, tx, id); err != nil {
+	if err := deleteScheduledTestPlanTx(ctx, tx, id, false); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// The caller holds the plan lock. Manual and automated deletion share exactly
-// the same ownership checks and never restore or modify the account.
-func deleteScheduledTestPlanTx(ctx context.Context, tx *sql.Tx, id int64) error {
+// All callers hold the plan lock. Rename reconciliation also holds the account
+// lock and preserves account-level actions that still need their original plan.
+func deleteScheduledTestPlanTx(ctx context.Context, tx *sql.Tx, id int64, preserveAccountActions bool) error {
 	state, err := readQualityState(ctx, tx, id)
 	if err != nil {
 		return err
+	}
+	if preserveAccountActions {
+		switch state.Action {
+		case "disable_scheduling", "remove_groups", service.QualityActionEnableBPS:
+			return service.QualityScopeConflict("resolve this rule's account action before unlinking it")
+		}
 	}
 	if state.Action == service.QualityActionIsolateModels || state.Models != nil || state.Groups != nil {
 		return service.QualityScopeConflict("restore this rule's isolated models and groups before deleting it")

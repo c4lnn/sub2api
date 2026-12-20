@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -227,9 +228,8 @@ func (r *qualityRuleTemplateRepository) LinkedAccountIDs(ctx context.Context, id
 	return linked, rows.Err()
 }
 
-// CreateLinkedPlan links the account and creates its plan atomically. The template must still
-// be enabled at the version the caller read; the link must be new; and the account must not
-// already hold a rule of the same kind (unique index). Otherwise nothing is written.
+// CreateLinkedPlan commits a new link and plan for a matching account. The
+// template version, name search and uniqueness of the link and scope must hold.
 func (r *qualityRuleTemplateRepository) CreateLinkedPlan(ctx context.Context, t *service.QualityRuleTemplate, plan *service.ScheduledTestPlan) (created *service.ScheduledTestPlan, err error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -240,10 +240,11 @@ func (r *qualityRuleTemplateRepository) CreateLinkedPlan(ctx context.Context, t 
 			_ = tx.Rollback()
 		}
 	}()
-	var current int64
+	var search string
 	err = tx.QueryRowContext(ctx, `
-		SELECT id FROM quality_rule_templates WHERE id = $1 AND enabled AND updated_at = $2 FOR SHARE
-	`, t.ID, t.UpdatedAt).Scan(&current)
+		SELECT COALESCE(account_filter->>'search','') FROM quality_rule_templates
+		WHERE id = $1 AND enabled AND updated_at = $2 FOR SHARE
+	`, t.ID, t.UpdatedAt).Scan(&search)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = service.ErrQualityTemplateSkipped
 	}
@@ -267,6 +268,15 @@ func (r *qualityRuleTemplateRepository) CreateLinkedPlan(ctx context.Context, t 
 	}
 	created, err = insertScheduledTestPlan(ctx, tx, plan)
 	if isUniqueViolation(err) {
+		err = service.ErrQualityTemplateSkipped
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Fence renames through publication without holding the name lock while
+	// the scope insert can wait on a competing plan.
+	matches, err := lockQualityTemplateAccountName(ctx, tx, plan.AccountID, search, entsql.LockShare)
+	if err == sql.ErrNoRows || (err == nil && !matches) {
 		err = service.ErrQualityTemplateSkipped
 	}
 	if err != nil {

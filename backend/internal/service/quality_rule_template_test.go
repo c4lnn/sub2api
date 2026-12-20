@@ -67,6 +67,7 @@ type fakeTemplateRepo struct {
 	accounts  []QualityTemplateAccount
 	links     map[int64]map[int64]int64 // template -> account -> plan (0 once the plan is gone)
 	filters   []QualityRuleAccountFilter
+	reconcile func()
 	nextID    int64
 }
 
@@ -161,6 +162,13 @@ func (r *fakeTemplateRepo) Delete(_ context.Context, id int64) ([]int64, error) 
 	delete(r.templates, id)
 	delete(r.links, id)
 	return ids, nil
+}
+
+func (r *fakeTemplateRepo) ReconcileRenamedAccounts(context.Context) error {
+	if r.reconcile != nil {
+		r.reconcile()
+	}
+	return nil
 }
 
 func (r *fakeTemplateRepo) MatchingAccounts(_ context.Context, filter QualityRuleAccountFilter) ([]QualityTemplateAccount, error) {
@@ -332,6 +340,42 @@ func TestQualityTemplateUpdatePropagatesAndPauseStopsFollowing(t *testing.T) {
 	for _, plan := range plans.plans {
 		require.True(t, plan.Enabled)
 	}
+}
+
+func TestQualityTemplateSyncReassignsReleasedScope(t *testing.T) {
+	ctx := context.Background()
+	plans := newTemplatePlanRepo()
+	account := openAIOAuthAccount(1)
+	templates := newFakeTemplateRepo(plans, account)
+	svc := newTemplateService(plans, templates)
+	a, created, err := svc.CreateQualityTemplate(ctx, probeTemplate())
+	require.NoError(t, err)
+	require.Equal(t, 1, created)
+	oldPlanID := a.PlanIDs[0]
+	a.Enabled = false
+	_, err = svc.UpdateQualityTemplate(ctx, a)
+	require.NoError(t, err)
+
+	replacement := probeTemplate()
+	replacement.CronExpression = "17 4 * * *"
+	b, created, err := svc.CreateQualityTemplate(ctx, replacement)
+	require.NoError(t, err)
+	require.Zero(t, created)
+
+	templates.reconcile = func() {
+		delete(plans.plans, oldPlanID)
+		delete(templates.links[a.ID], account.ID)
+	}
+	created, err = svc.SyncQualityTemplates(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, created)
+	b, err = svc.GetQualityTemplate(ctx, b.ID)
+	require.NoError(t, err)
+	require.Len(t, b.PlanIDs, 1)
+	plan := plansByAccount(plans)[account.ID]
+	require.Equal(t, b.PlanIDs[0], plan.ID)
+	require.NotEqual(t, oldPlanID, plan.ID)
+	require.Equal(t, "17 4 * * *", plan.CronExpression)
 }
 
 func TestQualityTemplateSyncSkipsStaleTemplateVersion(t *testing.T) {
