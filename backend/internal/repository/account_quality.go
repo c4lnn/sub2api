@@ -130,20 +130,26 @@ func applyQualityOutcomeTx(ctx context.Context, tx *sql.Tx, plan *service.Schedu
 		}
 	}
 	minutes, reason := q.RetestRestMinutes, "degraded"
-	if outcome == "overload" && action == "scheduling_disabled" {
+	firstOverload := outcome == "overload" && action == "scheduling_disabled"
+	if firstOverload || (outcome == "overload" && action == "already_quarantined") {
 		minutes, reason = q.OverloadRetestIntervalMinutes(), "overload"
 	} else if !failed || !q.UsesRetestRest() || minutes <= 0 {
 		return action, nil
 	}
-	// Only the first overload that actually closes scheduling replaces cron.
-	// Repeated overloads and unknowns keep the next run computed at claim time.
-	_, err = tx.ExecContext(ctx, `WITH resting AS (
+	if minutes == 0 {
+		_, err = tx.ExecContext(ctx, `UPDATE account_quality_states SET state=state - 'retest_reason' - 'retest_after'
+ WHERE plan_id=$1 AND state->>'retest_reason'='overload'`, plan.ID)
+	} else {
+		// The first overload schedules a probe at its deadline. Subsequent overloads
+		// extend the recorded schedule just like confirmed degradation.
+		_, err = tx.ExecContext(ctx, `WITH resting AS (
  UPDATE account_quality_states SET state=state || jsonb_build_object(
  'retest_reason',$3::text,'retest_after',clock_timestamp()+make_interval(mins => $2::int))
  WHERE plan_id=$1 AND state->>'action' IN ('remove_groups','disable_scheduling','remove_models','isolate_models')
  RETURNING (state->>'retest_after')::timestamptz AS deadline
- ) UPDATE scheduled_test_plans SET next_run_at=CASE WHEN $3='overload' THEN resting.deadline
- ELSE GREATEST(next_run_at,resting.deadline) END FROM resting WHERE id=$1`, plan.ID, minutes, reason)
+ ) UPDATE scheduled_test_plans SET next_run_at=CASE WHEN $4 THEN resting.deadline
+ ELSE GREATEST(next_run_at,resting.deadline) END FROM resting WHERE id=$1`, plan.ID, minutes, reason, firstOverload)
+	}
 	if err != nil {
 		*commit = false
 	}
@@ -335,8 +341,15 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 		action = "inconclusive"
 	case (outcome == "failed" || outcome == "overload") && state.Action != "":
 		action = "already_quarantined"
-		if outcome == "failed" && state.RetestReason == "overload" && q.RetestRestMinutes == 0 {
-			state.RetestReason, state.RetestAfter = "", nil
+		clearOverloadRest := outcome == "failed" && state.RetestReason == "overload" && q.RetestRestMinutes == 0
+		// A 5xx probe can confirm overload on a hold originally acquired by an answer test.
+		recordProbe := outcome == "overload" && state.StateProbeModel == ""
+		if clearOverloadRest || recordProbe {
+			if clearOverloadRest {
+				state.RetestReason, state.RetestAfter = "", nil
+			} else {
+				state.StateProbeModel = plan.ModelID
+			}
 			if err = qualityUpsertState(ctx, tx, plan.ID, state); err != nil {
 				return "", err
 			}

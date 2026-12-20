@@ -6,10 +6,13 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/stretchr/testify/require"
 )
 
@@ -117,4 +120,107 @@ func TestQualityRuleTemplateFollowsGroupAccounts(t *testing.T) {
 	require.Zero(t, countPlans(disabled))
 	_, err = templates.Get(ctx, template.ID)
 	require.ErrorIs(t, err, service.ErrQualityTemplateNotFound)
+}
+
+func TestQualityRuleTemplateRenameMigrationPreservesExistingLinks(t *testing.T) {
+	tx := testTx(t)
+	_, err := tx.Exec(`CREATE SCHEMA quality_rename_upgrade;
+ SET LOCAL search_path=quality_rename_upgrade;
+ CREATE TABLE accounts (id BIGINT PRIMARY KEY, name TEXT NOT NULL);
+ CREATE TABLE scheduled_test_plans (id BIGINT PRIMARY KEY REFERENCES accounts(id));`)
+	require.NoError(t, err)
+	original, err := migrations.FS.ReadFile("260_quality_rule_templates.sql")
+	require.NoError(t, err)
+	_, err = tx.Exec(string(original))
+	require.NoError(t, err)
+	_, err = tx.Exec(`INSERT INTO accounts VALUES (1,'B-001');
+ INSERT INTO scheduled_test_plans VALUES (1);
+ INSERT INTO quality_rule_templates(id, account_filter, cron_expression, pelican_config) VALUES (1,'{"search":"A-"}','0 * * * *','{}');
+ INSERT INTO quality_rule_template_accounts(template_id, account_id, plan_id) VALUES (1,1,1);`)
+	require.NoError(t, err)
+	migration, err := migrations.FS.ReadFile("435_quality_template_account_rename.sql")
+	require.NoError(t, err)
+	_, err = tx.Exec(string(migration))
+	require.NoError(t, err)
+	var planID int64
+	var pending bool
+	require.NoError(t, tx.QueryRow(`SELECT plan_id,name_reconcile_pending FROM quality_rule_template_accounts
+ WHERE template_id=1 AND account_id=1`).Scan(&planID, &pending))
+	require.EqualValues(t, 1, planID)
+	require.False(t, pending)
+}
+
+func TestQualityRuleTemplateRenameTracking(t *testing.T) {
+	f := newQualityTemplateRenameFixture(t)
+	a := f.addAccount("A-1")
+	b := f.addAccount("A-2")
+	c := f.addAccount("A-3")
+	old := f.createRule(f.rule(f.name("A-")), 3)
+	oldA, oldB, oldC := f.onlyPlan(a), f.onlyPlan(b), f.onlyPlan(c)
+
+	// A pre-existing association can become unmatched without a rename.
+	// Saving the template and ordinary account edits must keep those plans.
+	old.AccountFilter.Search = f.name("unmatched-")
+	updated, err := f.svc.UpdateQualityTemplate(f.ctx, old)
+	require.NoError(t, err)
+	require.Equal(t, 3, updated.Updated)
+	account, err := f.accounts.GetByID(f.ctx, a)
+	require.NoError(t, err)
+	require.NoError(t, f.accounts.Update(f.ctx, account))
+	disabled := service.StatusDisabled
+	_, err = f.accounts.BulkUpdate(f.ctx, []int64{b}, service.AccountBulkUpdate{Status: &disabled})
+	require.NoError(t, err)
+
+	tx, err := integrationEntClient.Tx(f.ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	rolledBack := f.name("rolled-back")
+	_, err = f.accounts.BulkUpdate(dbent.NewTxContext(f.ctx, tx), []int64{c}, service.AccountBulkUpdate{Name: &rolledBack})
+	require.NoError(t, err)
+	require.NoError(t, tx.Rollback())
+	require.Zero(t, f.sync())
+	require.Equal(t, oldA.ID, f.onlyPlan(a).ID)
+	require.Equal(t, oldB.ID, f.onlyPlan(b).ID)
+	require.Equal(t, oldC.ID, f.onlyPlan(c).ID)
+
+	newRule := f.createRule(f.rule(f.name("B-")), 0)
+	account.Name = f.name("B-1")
+	require.NoError(t, f.accounts.Update(f.ctx, account))
+	newName := f.name("B-bulk")
+	count, err := f.accounts.BulkUpdate(f.ctx, []int64{b, c}, service.AccountBulkUpdate{Name: &newName})
+	require.NoError(t, err)
+	require.EqualValues(t, 2, count)
+	require.Equal(t, 3, f.sync())
+	require.ElementsMatch(t, []int64{f.onlyPlan(a).ID, f.onlyPlan(b).ID, f.onlyPlan(c).ID}, f.template(newRule.ID).PlanIDs)
+	require.Empty(t, f.template(old.ID).PlanIDs)
+}
+
+func TestQualityRuleTemplateRenameMatching(t *testing.T) {
+	for _, mode := range []string{"case-insensitive substring", "account ID", "no name filter"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newQualityTemplateRenameFixture(t)
+			account := f.addAccount("A%_1")
+			search, newName := f.name("A%_"), "wrapped-"+strings.ToUpper(f.name("A%_2"))
+			switch mode {
+			case "account ID":
+				search, newName = fmt.Sprintf("#%d", account), f.name("B-1")
+			case "no name filter":
+				search, newName = "", f.name("B-1")
+			}
+			template := f.createRule(f.rule(search), 1)
+			before := f.onlyPlan(account)
+			f.rename(account, newName)
+			require.Zero(t, f.sync())
+			require.Equal(t, before.ID, f.onlyPlan(account).ID)
+			require.Equal(t, before.NextRunAt, f.onlyPlan(account).NextRunAt)
+
+			// A successful rematch consumes the pending rename. A later edit of
+			// the filter by itself cannot use that rename to remove the plan.
+			template.AccountFilter.Search = f.name("no-match")
+			_, err := f.repo.Update(f.ctx, template)
+			require.NoError(t, err)
+			require.Zero(t, f.sync())
+			require.Equal(t, before.ID, f.onlyPlan(account).ID)
+		})
+	}
 }

@@ -27,16 +27,23 @@ func qualityRestState(t *testing.T, id int64) qualityState {
 	return state
 }
 
+func (f *qualityBPSFixture) currentQualityPlan() *service.ScheduledTestPlan {
+	f.t.Helper()
+	plan, err := f.plans.GetByID(context.Background(), f.plan.ID)
+	require.NoError(f.t, err)
+	return plan
+}
+
+func (f *qualityBPSFixture) expireRest() {
+	f.t.Helper()
+	f.exec(`UPDATE account_quality_states SET state=jsonb_set(state,'{retest_after}',to_jsonb(NOW()-interval '1 minute')) WHERE plan_id=(SELECT id FROM scheduled_test_plans WHERE account_id=$1)`)
+}
+
 func TestQualityOverloadFirstProbeAndRepeatedUnknowns(t *testing.T) {
 	ctx := context.Background()
 	minutes := 17
 	f := newQualityBPSFixture(t, `{}`, &service.QualityPolicy{Action: "disable_scheduling", AutoRestore: true, TriggerOnUpstream5xx: true, OverloadRetestMinutes: &minutes})
-	current := func() *service.ScheduledTestPlan {
-		t.Helper()
-		plan, err := f.plans.GetByID(ctx, f.plan.ID)
-		require.NoError(t, err)
-		return plan
-	}
+	current := f.currentQualityPlan
 	const enabled = `SELECT count(*) FROM accounts WHERE id=$1 AND schedulable`
 	const owned = `SELECT count(*) FROM account_quality_states s JOIN scheduled_test_plans p ON p.id=s.plan_id WHERE p.account_id=$1`
 	originalNext := current().NextRunAt
@@ -113,14 +120,10 @@ func TestQualityOverloadFirstProbeAndRepeatedUnknowns(t *testing.T) {
 	require.Zero(t, f.count(enabled), "the deadline authorizes only a probe")
 	require.Equal(t, "candy", f.plan.PelicanConfig.QuestionKind)
 	require.Equal(t, "inconclusive", f.apply("passed"), "ordinary answers cannot release a ticket hold")
-	for _, outcome := range []string{"overload", "overload", "inconclusive", "inconclusive", "inconclusive"} {
+	for range 3 {
 		require.Equal(t, first.StateProbeModel, f.plan.StateProbeRetestModel)
 		f.plan.PelicanConfig.QuestionKind = service.OpenAICodexStateProbeQuestionKind
-		want := "inconclusive"
-		if outcome == "overload" {
-			want = "already_quarantined"
-		}
-		require.Equal(t, want, f.apply(outcome))
+		require.Equal(t, "inconclusive", f.apply("inconclusive"))
 		require.NoError(t, f.plans.FinishPelican(ctx, f.plan.ID, f.until, next.Add(-time.Second)))
 		require.Equal(t, first, qualityRestState(t, f.plan.ID))
 		require.Zero(t, f.count(enabled))
@@ -144,10 +147,107 @@ func TestQualityOverloadFirstProbeAndRepeatedUnknowns(t *testing.T) {
 	require.WithinDuration(t, time.Now().Add(23*time.Minute), *qualityRestDeadline(t, f.plan.ID), 5*time.Second)
 }
 
+func TestQualityOverloadRetestUsesLaterTime(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, source string
+		cronDelay    time.Duration
+		deadlineWins bool
+	}{
+		{"scheduled_time_later", "upstream_5xx", time.Hour, false},
+		{"rest_deadline_later", "", time.Minute, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			minutes := 17
+			f := newQualityBPSFixture(t, `{}`, &service.QualityPolicy{Action: "disable_scheduling", TriggerOnUpstream5xx: true, OverloadRetestMinutes: &minutes})
+			require.Equal(t, "scheduling_disabled", f.apply("overload"))
+			require.NoError(t, f.plans.FinishPelican(ctx, f.plan.ID, f.until, time.Now()))
+			f.expireRest()
+			expired := qualityRestState(t, f.plan.ID)
+
+			now := time.Now().Add(time.Second).Truncate(time.Microsecond)
+			scheduled := now.Add(tc.cronDelay)
+			previous := now.Add(-time.Minute)
+			if tc.source == "upstream_5xx" {
+				previous = scheduled
+			}
+			f.exec(`UPDATE scheduled_test_plans SET next_run_at=$2 WHERE account_id=$1`, previous)
+			f.plan, f.until = f.currentQualityPlan(), now.Add(15*time.Minute)
+			f.plan.TriggerSource = tc.source
+			claimed, err := f.plans.ClaimPelican(ctx, f.plan, now, f.until, scheduled)
+			require.NoError(t, err)
+			require.True(t, claimed)
+
+			require.Equal(t, "already_quarantined", f.apply("overload"))
+			rested := qualityRestState(t, f.plan.ID)
+			require.Equal(t, "overload", rested.RetestReason)
+			require.NotNil(t, rested.RetestAfter)
+			require.True(t, rested.RetestAfter.After(*expired.RetestAfter))
+			require.WithinDuration(t, time.Now().Add(17*time.Minute), *rested.RetestAfter, 5*time.Second)
+			want := scheduled
+			if tc.deadlineWins {
+				require.True(t, rested.RetestAfter.After(scheduled))
+				want = *rested.RetestAfter
+			} else {
+				require.True(t, scheduled.After(*rested.RetestAfter))
+			}
+			if tc.source == "upstream_5xx" {
+				require.NoError(t, f.plans.FinishTriggeredQuality(ctx, f.plan, f.until, now, scheduled.Add(time.Hour)))
+			} else {
+				require.NoError(t, f.plans.FinishPelican(ctx, f.plan.ID, f.until, now))
+			}
+			require.True(t, f.currentQualityPlan().NextRunAt.Equal(want))
+			require.ErrorContains(t, f.plans.TriggerQuality(ctx, f.plan.ID), "rest period")
+
+			if !tc.deadlineWins {
+				svc := service.NewScheduledTestService(f.plans, NewScheduledTestResultRepository(integrationDB))
+				edit := f.currentQualityPlan()
+				edit.CronExpression = "*/5 * * * *"
+				zero := 0
+				edit.PelicanConfig.Quality.OverloadRetestMinutes = &zero
+				updated, err := svc.UpdatePlan(ctx, edit)
+				require.NoError(t, err)
+				require.Equal(t, "*/5 * * * *", updated.CronExpression)
+				require.True(t, updated.NextRunAt.Equal(want))
+				require.True(t, f.currentQualityPlan().NextRunAt.Equal(want))
+				require.Equal(t, rested, qualityRestState(t, f.plan.ID))
+
+				f.expireRest()
+				f.claim()
+				cron := f.currentQualityPlan().NextRunAt
+				require.Equal(t, "already_quarantined", f.apply("overload"))
+				state := qualityRestState(t, f.plan.ID)
+				require.Nil(t, state.RetestAfter)
+				require.Empty(t, state.RetestReason)
+				require.Equal(t, rested.StateProbeModel, state.StateProbeModel)
+				require.Equal(t, cron, f.currentQualityPlan().NextRunAt)
+				require.Zero(t, f.count(`SELECT count(*) FROM accounts WHERE id=$1 AND schedulable`))
+			}
+		})
+	}
+}
+
+func TestQualityOverloadZeroRestKeepsFirstCron(t *testing.T) {
+	zero := 0
+	f := newQualityBPSFixture(t, `{}`, &service.QualityPolicy{Action: "disable_scheduling", OverloadRetestMinutes: &zero})
+	cron := f.currentQualityPlan().NextRunAt
+	require.Equal(t, "scheduling_disabled", f.apply("overload"))
+	state := qualityRestState(t, f.plan.ID)
+	require.Nil(t, state.RetestAfter)
+	require.Empty(t, state.RetestReason)
+	require.Equal(t, "disable_scheduling", state.Action)
+	require.Equal(t, f.plan.ModelID, state.StateProbeModel)
+	require.Equal(t, cron, f.currentQualityPlan().NextRunAt)
+	require.Zero(t, f.count(`SELECT count(*) FROM accounts WHERE id=$1 AND schedulable`))
+}
+
 func TestQualityOverloadAndDegradedRetestIntervals(t *testing.T) {
 	for _, initial := range []string{"failed", "overload"} {
 		t.Run(initial, func(t *testing.T) {
 			f := newQualityBPSFixture(t, `{}`, &service.QualityPolicy{Action: "disable_scheduling", RetestRestMinutes: 2880})
+			if initial == "failed" {
+				f.plan.PelicanConfig.QuestionKind = "candy"
+			}
 			require.Equal(t, "scheduling_disabled", f.apply(initial))
 			first := qualityRestState(t, f.plan.ID)
 			interval := 48 * time.Hour
@@ -156,12 +256,16 @@ func TestQualityOverloadAndDegradedRetestIntervals(t *testing.T) {
 			}
 			require.WithinDuration(t, time.Now().Add(interval), *first.RetestAfter, 5*time.Second)
 			require.NoError(t, f.plans.FinishPelican(context.Background(), f.plan.ID, f.until, time.Now()))
-			f.exec(`UPDATE account_quality_states SET state=jsonb_set(state,'{retest_after}',to_jsonb(NOW()-interval '1 minute')) WHERE plan_id=(SELECT id FROM scheduled_test_plans WHERE account_id=$1)`)
+			f.expireRest()
 			f.claim()
-			expired := qualityRestState(t, f.plan.ID)
 			require.Equal(t, "already_quarantined", f.apply("overload"))
+			overloaded := qualityRestState(t, f.plan.ID)
+			require.Equal(t, f.plan.ModelID, overloaded.StateProbeModel)
+			require.Equal(t, "overload", overloaded.RetestReason)
+			require.NotNil(t, overloaded.RetestAfter)
+			require.WithinDuration(t, time.Now().Add(10*time.Minute), *overloaded.RetestAfter, 5*time.Second)
 			require.Equal(t, "inconclusive", f.apply("inconclusive"))
-			require.Equal(t, expired, qualityRestState(t, f.plan.ID))
+			require.Equal(t, overloaded, qualityRestState(t, f.plan.ID))
 			require.Equal(t, "already_quarantined", f.apply("failed"))
 			renewed := qualityRestState(t, f.plan.ID)
 			require.Equal(t, first.AccountVersion, renewed.AccountVersion)

@@ -6,7 +6,7 @@ import { DEFAULT_BPS_RECOVERY_INTERVAL_MINUTES, isValidBPSRecoveryInterval } fro
 export const DEFAULT_OVERLOAD_RETEST_MINUTES = 10
 
 export function validOverloadRetest(minutes: number) {
-  return Number.isInteger(minutes) && minutes >= 1 && minutes <= 10080
+  return Number.isInteger(minutes) && minutes >= 0 && minutes <= 10080
 }
 
 export function qualityJudgeConfigured(judge?: QualityJudgeConfig): judge is QualityJudgeConfig {

@@ -13,9 +13,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 )
 
-// ErrQualityTemplateSkipped means an account was not linked this round: it is already
-// linked, the rule scope was taken concurrently, the template changed since it was read,
-// or the account is gone. Nothing is recorded, so the next sync looks at it again.
+// ErrQualityTemplateSkipped means the link or scope is taken, the template
+// version changed, or the account is gone or no longer matches the name search.
 var ErrQualityTemplateSkipped = errors.New("quality rule template account skipped")
 
 var ErrQualityTemplateNotFound = errors.New("quality rule template not found")
@@ -77,6 +76,8 @@ type QualityRuleTemplateRepository interface {
 	Update(ctx context.Context, template *QualityRuleTemplate) (*QualityRuleTemplate, error)
 	// Delete removes the template and returns the rules it had created that still exist.
 	Delete(ctx context.Context, id int64) ([]int64, error)
+	// ReconcileRenamedAccounts releases obsolete name-based links when their plans can be removed.
+	ReconcileRenamedAccounts(ctx context.Context) error
 	// MatchingAccounts uses the same predicates as the admin account list.
 	MatchingAccounts(ctx context.Context, filter QualityRuleAccountFilter) ([]QualityTemplateAccount, error)
 	LinkedAccountIDs(ctx context.Context, id int64) (map[int64]struct{}, error)
@@ -324,11 +325,12 @@ func (s *ScheduledTestService) DeleteQualityTemplate(ctx context.Context, id int
 	return deleted, nil
 }
 
-// SyncQualityTemplates gives every enabled group rule to accounts that newly match it.
+// SyncQualityTemplates reconciles renamed accounts and covers newly matching accounts.
 func (s *ScheduledTestService) SyncQualityTemplates(ctx context.Context) (int, error) {
 	if s.templateRepo == nil {
 		return 0, nil
 	}
+	reconcileErr := s.templateRepo.ReconcileRenamedAccounts(ctx)
 	templates, err := s.templateRepo.List(ctx)
 	if err != nil {
 		return 0, err
@@ -350,7 +352,7 @@ func (s *ScheduledTestService) SyncQualityTemplates(ctx context.Context) (int, e
 			logger.LegacyPrintf("service.scheduled_test", "quality template %d sync: %v", t.ID, err)
 		}
 	}
-	return total, nil
+	return total, reconcileErr
 }
 
 type qualityScopeKey struct {

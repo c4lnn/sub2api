@@ -62,7 +62,7 @@ func TestOAuthDegradationNativeModelEditRestoresQualityChecks(t *testing.T) {
 	require.ErrorContains(t, svc.validateQualityAccountModels(context.Background(), plan), "账号检测策略不允许所选模型")
 	a.Credentials["model_mapping"] = map[string]any{"gpt-6-luna": "gpt-6-luna", "gpt-6-astra": "gpt-6-astra"}
 	require.NoError(t, svc.validateQualityAccountModels(context.Background(), plan))
-	allowed, blocked, err := svc.eligibleQualityModels(context.Background(), plan)
+	allowed, blocked, err := svc.eligibleQualityModels(context.Background(), plan, nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"gpt-6-astra"}, allowed)
 	require.Empty(t, blocked, "a restored model must no longer be skipped by scheduled quality checks")

@@ -47,7 +47,7 @@ func (q *QualityPolicy) UsesModelResults() bool {
 // QualityPolicy is opt-in. Legacy connectivity/HTML tests never modify membership.
 type QualityPolicy struct {
 	// OAuth401MaxRounds removes only an OAuth quality rule after this many
-	// consecutive authentication-failure rounds. Zero preserves legacy behavior.
+	// consecutive authentication-failure rounds. Zero disables cleanup.
 	OAuth401MaxRounds    int                         `json:"oauth_401_max_rounds,omitempty"`
 	Admission            *OpenAITwoFAAdmissionConfig `json:"admission,omitempty"`
 	TriggerOnUpstream5xx bool                        `json:"trigger_on_upstream_5xx"`
@@ -92,8 +92,8 @@ func validateQualityPolicy(plan *ScheduledTestPlan) error {
 	}
 	if q.Action == "disable_scheduling" {
 		minutes := q.OverloadRetestIntervalMinutes()
-		if minutes < 1 || minutes > 10080 {
-			return fmt.Errorf("overload_retest_minutes must be 1-10080 minutes")
+		if minutes < 0 || minutes > 10080 {
+			return fmt.Errorf("overload_retest_minutes must be 0-10080 minutes")
 		}
 		if q.OverloadRetestMinutes == nil {
 			q.OverloadRetestMinutes = &minutes
@@ -314,6 +314,10 @@ func (s *ScheduledTestService) ListQualityHistory(ctx context.Context, beforeID 
 	// During those writes (or after a failed write), never label a partial round
 	// as passing simply because its first saved sample passed.
 	for _, item := range items {
+		if item.ErrorMessage == qualitySkipAccountError {
+			item.Status, item.TotalCount = "skipped", 0
+			continue
+		}
 		expected := item.TotalCount
 		if cfg := item.PelicanConfig; cfg != nil && len(cfg.ModelIDs) > 1 {
 			if planned := len(cfg.ModelIDs) * cfg.ParallelCount; planned > expected {

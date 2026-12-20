@@ -21,7 +21,7 @@ func TestQualityOverloadRetestValidation(t *testing.T) {
 		q := &QualityPolicy{Action: "disable_scheduling", OverloadRetestMinutes: &minutes}
 		plan.PelicanConfig.Quality = q
 		_, err := nextPlanRun(plan, time.Now())
-		if minutes < 1 || minutes > 10080 {
+		if minutes < 0 || minutes > 10080 {
 			require.ErrorContains(t, err, "overload_retest_minutes")
 			continue
 		}
