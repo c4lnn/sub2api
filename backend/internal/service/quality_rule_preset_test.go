@@ -21,7 +21,7 @@ func TestQualityPresetSavesOnlyReusableConfiguration(t *testing.T) {
 	svc := ProvideScheduledTestService(nil, nil, repo, nil)
 	input := presetInput()
 	input.Name = "  Saved template  "
-	minutes := 17
+	minutes := 0
 	input.PelicanConfig.Quality.RetestRestMinutes = 2880
 	input.PelicanConfig.Quality.OverloadRetestMinutes = &minutes
 	input.ID = 99
@@ -52,7 +52,8 @@ func TestQualityPresetSavesOnlyReusableConfiguration(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, listed, 1)
 	require.Equal(t, 2880, listed[0].PelicanConfig.Quality.RetestRestMinutes)
-	require.Equal(t, 17, listed[0].PelicanConfig.Quality.OverloadRetestIntervalMinutes())
+	require.Equal(t, &minutes, saved.PelicanConfig.Quality.OverloadRetestMinutes)
+	require.Equal(t, &minutes, listed[0].PelicanConfig.Quality.OverloadRetestMinutes)
 }
 
 func TestQualityPresetValidatesNameAndPlanConfiguration(t *testing.T) {

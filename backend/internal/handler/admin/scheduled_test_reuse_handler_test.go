@@ -34,8 +34,8 @@ func TestQualityOverloadRetestAPI(t *testing.T) {
 		value string
 		want  int
 	}{
-		{"", 10}, {"1", 1}, {"17", 17}, {"10080", 10080},
-		{"0", 0}, {"-1", 0}, {"1.5", 0}, {"10081", 0},
+		{"", 10}, {"0", 0}, {"1", 1}, {"17", 17}, {"10080", 10080},
+		{"-1", -1}, {"1.5", -1}, {"10081", -1},
 	} {
 		t.Run("minutes_"+tc.value, func(t *testing.T) {
 			old := 29
@@ -55,7 +55,7 @@ func TestQualityOverloadRetestAPI(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, req)
-			if tc.want == 0 {
+			if tc.want < 0 {
 				require.Equal(t, 400, w.Code, w.Body.String())
 				require.Nil(t, repo.saved)
 				return

@@ -28,22 +28,22 @@ const probePlan = () => {
   return rule
 }
 
-describe('first retest after overload', () => {
+describe('rest before retesting after overload', () => {
   it('uses the legacy default, accepts both bounds and rejects invalid intervals', () => {
     const policy = draft().pelican_config.quality
     policy.action = 'disable_scheduling'
     expect(qualityActionPayload(policy).overload_retest_minutes).toBe(10)
-    for (const minutes of [1, 10080]) {
+    for (const minutes of [0, 1, 10080]) {
       expect(qualityActionPayload({ ...policy, overload_retest_minutes: minutes }).overload_retest_minutes).toBe(minutes)
     }
-    for (const minutes of [0, -1, 1.5, 10081, NaN]) {
+    for (const minutes of [-1, 1.5, 10081, NaN]) {
       expect(() => qualityActionPayload({ ...policy, overload_retest_minutes: minutes })).toThrow('qualityOps.invalidOverloadRetest')
     }
   })
 
   it('compares and copies both intervals with the action while retaining unselected target values', () => {
     const source = draft(), target = plan()
-    const intervals = { retest_rest_minutes: 2880, overload_retest_minutes: 17 }
+    const intervals = { retest_rest_minutes: 2880, overload_retest_minutes: 0 }
     Object.assign(source.pelican_config.quality, { action: 'disable_scheduling', ...intervals })
     const copy = copyQualityRuleConfig(source.pelican_config)
     expect(copy.quality).toMatchObject(intervals)

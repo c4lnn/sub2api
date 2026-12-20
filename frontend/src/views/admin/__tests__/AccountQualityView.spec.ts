@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import AccountQualityView from '../AccountQualityView.vue'
-import zhQualityOps from '@/i18n/locales/zh/qualityOps'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import * as accountsAPI from '@/api/admin/accounts'
@@ -163,7 +162,7 @@ describe('quality operations', () => {
     wrapper.unmount()
   })
 
-  it('validates the first overload retest only while scheduling is disabled', async () => {
+  it('validates overload retest rest for the disable scheduling action', async () => {
     const plan = rules()[0]
     vi.mocked(listQualityPlans).mockResolvedValue([plan])
     const wrapper = mountView(); await flushPromises()
@@ -174,8 +173,7 @@ describe('quality operations', () => {
     expect(field.element.value).toBe('10')
     const label = wrapper.get('label[for="quality-overload-retest"]').text()
     expect(label).toBe('qualityOps.overloadRetest')
-    expect(zhQualityOps.overloadRetest).toBe('过载后首次复测间隔（分钟）')
-    for (const invalid of ['0', '-1', '1.5', '10081', '']) {
+    for (const invalid of ['-1', '1.5', '10081', '']) {
       await field.setValue(invalid)
       expect(field.attributes('aria-invalid')).toBe('true')
       expect(wrapper.get('#quality-overload-retest-help [role="alert"]').text()).toBe('qualityOps.invalidOverloadRetest')
@@ -189,10 +187,10 @@ describe('quality operations', () => {
     wrapper.unmount()
   })
 
-  it('saves independent intervals on a legacy rule and refills them for editing, copying and group rules', async () => {
+  it('preserves explicit zero overload rest when saving, editing, copying and applying templates', async () => {
     const plan = rules()[0], group = groupRule()
     plan.pelican_config = groupRule().pelican_config
-    const intervals = { retest_rest_minutes: 2880, overload_retest_minutes: 17 }
+    const intervals = { retest_rest_minutes: 2880, overload_retest_minutes: 0 }
     Object.assign(group.pelican_config.quality!, intervals)
     vi.mocked(listQualityPlans).mockResolvedValue([plan])
     vi.mocked(listQualityTemplates).mockResolvedValue([group])
@@ -200,7 +198,7 @@ describe('quality operations', () => {
     await wrapper.get('[data-plan-id="1"] [data-testid="quality-rule-edit"]').trigger('click'); await flushPromises()
     expect(wrapper.get<HTMLInputElement>('#quality-overload-retest').element.value).toBe('10')
     await wrapper.get('#quality-retest-rest').setValue('2880')
-    await wrapper.get('#quality-overload-retest').setValue('17')
+    await wrapper.get('#quality-overload-retest').setValue('0')
     await wrapper.get('#quality-rule-form').trigger('submit'); await flushPromises()
     const config = vi.mocked(scheduledTests.update).mock.calls[0][1].pelican_config!
     expect(config.quality).toMatchObject(intervals)
@@ -210,7 +208,7 @@ describe('quality operations', () => {
       const reopened = mountView(); await flushPromises()
       await reopened.get(`[data-testid="${button}"]`).trigger('click'); await flushPromises()
       expect(reopened.get<HTMLInputElement>('#quality-retest-rest').element.value).toBe('2880')
-      expect(reopened.get<HTMLInputElement>('#quality-overload-retest').element.value).toBe('17')
+      expect(reopened.get<HTMLInputElement>('#quality-overload-retest').element.value).toBe('0')
       if (button === 'quality-template-edit') {
         await reopened.get('#quality-rule-form').trigger('submit'); await flushPromises()
         expect(vi.mocked(updateQualityTemplate).mock.calls[0][1].pelican_config!.quality).toMatchObject(intervals)

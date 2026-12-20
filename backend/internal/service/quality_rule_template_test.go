@@ -249,7 +249,7 @@ func TestQualityTemplateCoversMatchingAndLaterAccounts(t *testing.T) {
 	svc := newTemplateService(plans, templates)
 
 	input := probeTemplate()
-	minutes := 17
+	minutes := 0
 	input.PelicanConfig.Quality.RetestRestMinutes = 2880
 	input.PelicanConfig.Quality.OverloadRetestMinutes = &minutes
 	template, created, err := svc.CreateQualityTemplate(context.Background(), input)
@@ -281,7 +281,7 @@ func TestQualityTemplateCoversMatchingAndLaterAccounts(t *testing.T) {
 	require.NotSame(t, byAccount[1].PelicanConfig, byAccount[5].PelicanConfig)
 	for _, cfg := range []*PelicanTestConfig{template.PelicanConfig, first.PelicanConfig, byAccount[5].PelicanConfig} {
 		require.Equal(t, 2880, cfg.Quality.RetestRestMinutes)
-		require.Equal(t, 17, cfg.Quality.OverloadRetestIntervalMinutes())
+		require.Equal(t, &minutes, cfg.Quality.OverloadRetestMinutes)
 	}
 	require.NotSame(t, first.PelicanConfig.Quality.OverloadRetestMinutes, byAccount[5].PelicanConfig.Quality.OverloadRetestMinutes)
 

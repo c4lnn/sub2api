@@ -218,7 +218,7 @@
             </div>
             <div v-if="form.pelican_config.quality.action === 'disable_scheduling'" class="grid content-start gap-1 sm:row-span-3 sm:grid-rows-subgrid">
               <label class="self-center" for="quality-overload-retest">{{ t('qualityOps.overloadRetest') }}</label>
-              <input id="quality-overload-retest" v-model.number="form.pelican_config.quality.overload_retest_minutes" type="number" min="1" max="10080" step="1" required class="input" data-testid="quality-overload-retest" :aria-invalid="invalidOverloadRetest" aria-describedby="quality-overload-retest-help" />
+              <input id="quality-overload-retest" v-model.number="form.pelican_config.quality.overload_retest_minutes" type="number" min="0" max="10080" step="1" required class="input" data-testid="quality-overload-retest" :aria-invalid="invalidOverloadRetest" aria-describedby="quality-overload-retest-help" />
               <div id="quality-overload-retest-help" class="text-xs text-gray-500 dark:text-gray-400">
                 <p v-if="invalidOverloadRetest" role="alert" class="text-red-600 dark:text-red-400">{{ t('qualityOps.invalidOverloadRetest') }}</p>
                 <p>{{ t('qualityOps.overloadRetestHint') }}</p>

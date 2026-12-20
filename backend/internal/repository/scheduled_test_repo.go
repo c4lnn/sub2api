@@ -96,6 +96,14 @@ func (r *scheduledTestPlanRepository) Update(ctx context.Context, plan *service.
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	preserveOverloadRetest := plan.Enabled && plan.PelicanConfig != nil && plan.PelicanConfig.Quality != nil &&
+		plan.PelicanConfig.Quality.Action == "disable_scheduling"
+	var previousNextRunAt *time.Time
+	if preserveOverloadRetest {
+		if err := tx.QueryRowContext(ctx, `SELECT next_run_at FROM scheduled_test_plans WHERE id=$1 FOR UPDATE`, plan.ID).Scan(&previousNextRunAt); err != nil {
+			return nil, err
+		}
+	}
 	updated, err := scanPlan(tx.QueryRowContext(ctx, query, args...))
 	if err != nil {
 		return nil, err
@@ -104,13 +112,19 @@ func (r *scheduledTestPlanRepository) Update(ctx context.Context, plan *service.
 	if err != nil {
 		return nil, err
 	}
-	// Editing the cron or either interval must not move a pending first probe.
-	if state.RetestReason == "overload" && state.RetestAfter != nil && state.RetestAfter.After(time.Now()) &&
-		updated.Enabled && updated.PelicanConfig != nil && updated.PelicanConfig.Quality != nil && updated.PelicanConfig.Quality.Action == "disable_scheduling" {
-		if _, err = tx.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=$2 WHERE id=$1`, plan.ID, state.RetestAfter); err != nil {
-			return nil, err
+	// Keep the pending retest scheduled by the result transaction, which can
+	// be later than the rest deadline.
+	if preserveOverloadRetest && state.RetestReason == "overload" && state.RetestAfter != nil && state.RetestAfter.After(time.Now()) {
+		next := state.RetestAfter
+		if previousNextRunAt != nil && previousNextRunAt.After(*next) {
+			next = previousNextRunAt
 		}
-		updated.NextRunAt = state.RetestAfter
+		if updated.NextRunAt == nil || !updated.NextRunAt.Equal(*next) {
+			if _, err = tx.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=$2 WHERE id=$1`, plan.ID, next); err != nil {
+				return nil, err
+			}
+			updated.NextRunAt = next
+		}
 	}
 	// Importing configuration cannot implicitly undo account restrictions or
 	// discard their ownership. Incompatible live isolation still rejects below.

@@ -92,8 +92,8 @@ func validateQualityPolicy(plan *ScheduledTestPlan) error {
 	}
 	if q.Action == "disable_scheduling" {
 		minutes := q.OverloadRetestIntervalMinutes()
-		if minutes < 1 || minutes > 10080 {
-			return fmt.Errorf("overload_retest_minutes must be 1-10080 minutes")
+		if minutes < 0 || minutes > 10080 {
+			return fmt.Errorf("overload_retest_minutes must be 0-10080 minutes")
 		}
 		if q.OverloadRetestMinutes == nil {
 			q.OverloadRetestMinutes = &minutes
