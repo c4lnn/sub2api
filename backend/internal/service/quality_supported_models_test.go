@@ -126,7 +126,7 @@ func TestQualitySupportedModelsWildcardDoesNotReenableRejectedModel(t *testing.T
 	svc := NewScheduledTestService(nil, nil)
 	svc.accountTests = &AccountTestService{accountRepo: accounts}
 	svc.qualityModels = svc.accountQualityModels
-	supported, unsupported, err := svc.supportedQualityModels(context.Background(), multiModelQualityPlan(t, `["gpt-6-astra", "gpt-6-sol"]`))
+	supported, unsupported, err := svc.supportedQualityModels(context.Background(), multiModelQualityPlan(t, `["gpt-6-astra", "gpt-6-sol"]`), nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"gpt-6-sol"}, supported)
 	require.Equal(t, []string{"gpt-6-astra"}, unsupported)

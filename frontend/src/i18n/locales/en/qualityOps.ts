@@ -121,6 +121,7 @@ export default {
   "cooldownTargets": "Models eligible for cooldown",
   "cooldownTargetsHint": "Account quality checks apply their verdict to all configured targets. Other tests cool only models with adverse results; untested and skipped models receive no new cooldown.",
   "catalogUnavailable": "Model list unavailable · skipped",
+  "accountErrorSkipped": "Account in an error state · skipped",
 
   "tooManyModelSamples": "Select up to 50 models and 100 samples per round. Reduce the model count or samples per model.",
   "models": "Models to test",

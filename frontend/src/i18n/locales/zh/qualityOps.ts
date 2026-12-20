@@ -121,6 +121,7 @@ export default {
   "cooldownTargets": "冷却适用模型",
   "cooldownTargetsHint": "账号质量检测的结论统一用于全部配置目标；其他检测仅冷却检测异常的模型，未检测或跳过的模型不新增冷却。",
   "catalogUnavailable": "模型列表读取失败，已跳过",
+  "accountErrorSkipped": "账号处于错误状态，已跳过",
 
   "tooManyModelSamples": "最多选择 50 个模型，每轮最多 100 个样本；请减少模型或每模型并行数。",
   "models": "检测模型",

@@ -1817,6 +1817,38 @@ describe('quality operations', () => {
     expect(vi.mocked(scheduledTests.create).mock.calls.map(([request]) => request.account_id)).toEqual([1, 2, 2])
     wrapper.unmount()
   })
+  it('renders an account-level skip without samples and keeps model catalog skips distinct', async () => {
+    const cfg = { ...rules()[0].pelican_config!, question_kind: 'random_reasoning', model_id: 'model-a', model_ids: ['model-a', 'model-b'], parallel_count: 2,
+      quality: { ...rules()[0].pelican_config!.quality!, action: 'remove_models' as const } }
+    const time = '2026-01-01T00:00:00Z'
+    const accountSkip = { id: 12, plan_id: 1, account_id: 1, account_name: 'Error account', status: 'skipped', error_message: 'account_status_error', response_text: '',
+      started_at: time, finished_at: time, created_at: time, latency_ms: 0, passed_count: 0, total_count: 0, skipped_count: 1, result_ids: [12], pelican_config: cfg }
+    const catalogSkip = { ...accountSkip, id: 11, plan_id: 2, account_id: 2, account_name: 'Catalog account', result_ids: [11], error_message: 'model_catalog_unavailable' }
+    vi.mocked(listQualityOperations).mockResolvedValueOnce({ items: [accountSkip, catalogSkip], next_cursor: 0 })
+    vi.mocked(scheduledTests.getResult).mockResolvedValueOnce(accountSkip).mockResolvedValueOnce(catalogSkip)
+    const wrapper = mountView(); await flushPromises()
+    const row = () => wrapper.get('[data-operation-id="12"]')
+    expect(row().text()).toContain('qualityOps.accountErrorSkipped')
+    expect(row().text()).not.toContain('0 / 0')
+    expect(row().find('.action-cell button').exists()).toBe(false)
+    const filter = wrapper.get('select[aria-label="qualityOps.filterRecords"]')
+    await filter.setValue('passed')
+    expect(wrapper.find('[data-operation-id="12"]').exists()).toBe(false)
+    await filter.setValue('failed')
+    expect(wrapper.find('[data-operation-id="12"]').exists()).toBe(false)
+    expect(wrapper.find('[data-operation-id="11"]').exists()).toBe(true)
+    await filter.setValue('all')
+    await row().get('.detail-button').trigger('click'); await flushPromises()
+    expect(wrapper.get('.response-content').text()).toBe('qualityOps.accountErrorSkipped')
+    expect(wrapper.get('[data-testid="quality-result-badge"]').text()).toBe('qualityOps.skipped')
+    expect(wrapper.get('.answer-heading h4').text()).toBe('qualityOps.skipReason')
+    expect(wrapper.find('.round-overview, .detail-policy, .model-summary, .judge-reason, .answer-reference, .result-navigation code').exists()).toBe(false)
+    expect(wrapper.get('.result-navigation').text()).not.toContain('qualityOps.probeNumber')
+    await wrapper.get('.detail-footer button:last-child').trigger('click'); await flushPromises()
+    expect(wrapper.get('[data-testid="quality-result-badge"]').text()).toBe('qualityOps.catalogUnavailable')
+    expect(wrapper.get('.response-content').text()).toBe('qualityOps.catalogSkipHelp')
+    wrapper.unmount()
+  })
   it.each([false, true])('keeps wrong answers separate from missing shared controls (legacy=%s)', async legacy => {
     const batch = { id: 'synthetic-batch', started_at: '2026-01-01T00:00:00Z', start_deadline: '2026-01-01T00:02:00Z', closes_at: '2026-01-01T00:12:00Z', decision: 'no_passing_peer', peer_accounts: 2, peer_passed: 0, peer_failed: 2, peer_inconclusive: 0, comparison_key: 'synthetic', route: 'synthetic', mapped_model: 'test-model' }
     const cfg = { question_kind: 'random_reasoning', model_id: 'test-model', prompt: 'Synthetic question', reasoning_effort: 'medium', parallel_count: 1, random_question: {id: 'synthetic', family: 'paths', version: 'fixture'}, quality: { action: 'disable_scheduling', expected_answer: '42', auto_restore: false, remove_group_ids: [] }, quality_batch: legacy ? undefined : batch }

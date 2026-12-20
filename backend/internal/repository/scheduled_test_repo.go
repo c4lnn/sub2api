@@ -481,6 +481,37 @@ func (r *scheduledTestPlanRepository) FinishPelican(ctx context.Context, id int6
 	return err
 }
 
+func (r *scheduledTestPlanRepository) FinishErrorAccountSkippedPelican(ctx context.Context, plan *service.ScheduledTestPlan, until time.Time, result *service.ScheduledTestResult) (bool, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// This round did not probe the account. Keep last_run_at so a pending 5xx
+	// signal is not treated as covered. A rule save fences history, but it does
+	// not prevent us from releasing our own lease.
+	var current bool
+	err = tx.QueryRowContext(ctx, `UPDATE scheduled_test_plans SET running_until=NULL
+ WHERE id=$1 AND running_until=$2
+ RETURNING enabled AND updated_at=$3 AND $2 > clock_timestamp()`, plan.ID, until, plan.UpdatedAt).Scan(&current)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if current {
+		if _, err := insertScheduledTestResult(ctx, tx, result); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return current, nil
+}
+
 func (r *scheduledTestPlanRepository) FinishTriggeredQuality(ctx context.Context, plan *service.ScheduledTestPlan, until, finished, next time.Time) error {
 	_, err := r.db.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=NULL,last_run_at=$3,
  next_run_at=CASE WHEN updated_at=$4 AND next_run_at=$5 AND next_run_at<=$3 THEN $6 ELSE next_run_at END

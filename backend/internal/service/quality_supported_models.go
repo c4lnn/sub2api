@@ -143,29 +143,30 @@ func qualityCatalogSupportsModel(catalog []string, model string) bool {
 // supportedQualityModels projects advisory catalog/configured candidates. A
 // missing candidate alone is not proof of upstream capability; production
 // create/update, template and execution decisions use eligibleQualityModels.
-func (s *ScheduledTestService) supportedQualityModels(ctx context.Context, plan *ScheduledTestPlan) ([]string, []string, error) {
+func (s *ScheduledTestService) supportedQualityModels(ctx context.Context, plan *ScheduledTestPlan, account *Account) ([]string, []string, error) {
 	requested := qualityPlanModels(plan)
 	if plan.PelicanConfig == nil || plan.PelicanConfig.Quality == nil || s.qualityModels == nil {
 		return requested, nil, nil
 	}
-	var catalog []string
-	var blocked map[string]any
-	if s.accountTests != nil {
-		account, err := s.accountTests.accountRepo.GetByID(ctx, plan.AccountID)
+	if account == nil && s.accountTests != nil {
+		var err error
+		account, err = s.accountTests.accountRepo.GetByID(ctx, plan.AccountID)
 		if err != nil {
 			return nil, nil, err
 		}
-		if account != nil {
-			blocked = account.Extra
-			// Native candy tests can exercise explicitly configured public model
-			// names even when an upstream /models catalog omits them. This applies
-			// to every account type; it does not claim upstream availability.
-			// State probes and BPS retain their route-specific discovery checks.
-			if isQualityAnswerQuestion(plan.PelicanConfig.QuestionKind) && plan.PelicanConfig.TestChannel != "bps" &&
-				!account.IsExcelBPSEnabled() && !account.IsOpenAIPassthroughEnabled() {
-				for model := range account.GetModelMapping() {
-					catalog = append(catalog, model)
-				}
+	}
+	var catalog []string
+	var blocked map[string]any
+	if account != nil {
+		blocked = account.Extra
+		// Native candy tests can exercise explicitly configured public model
+		// names even when an upstream /models catalog omits them. This applies
+		// to every account type; it does not claim upstream availability.
+		// State probes and BPS retain their route-specific discovery checks.
+		if isQualityAnswerQuestion(plan.PelicanConfig.QuestionKind) && plan.PelicanConfig.TestChannel != "bps" &&
+			!account.IsExcelBPSEnabled() && !account.IsOpenAIPassthroughEnabled() {
+			for model := range account.GetModelMapping() {
+				catalog = append(catalog, model)
 			}
 		}
 	}
@@ -200,13 +201,16 @@ func qualityAccountAllowsModel(account *Account, model string) bool {
 
 // eligibleQualityModels separates routing restrictions and observed rejections
 // from incomplete discovery at the actual business boundary.
-func (s *ScheduledTestService) eligibleQualityModels(ctx context.Context, plan *ScheduledTestPlan) ([]string, []string, error) {
+func (s *ScheduledTestService) eligibleQualityModels(ctx context.Context, plan *ScheduledTestPlan, account *Account) ([]string, []string, error) {
 	if plan.PelicanConfig == nil || plan.PelicanConfig.Quality == nil || s.accountTests == nil {
-		return s.supportedQualityModels(ctx, plan)
+		return s.supportedQualityModels(ctx, plan, account)
 	}
-	account, err := s.accountTests.accountRepo.GetByID(ctx, plan.AccountID)
-	if err != nil {
-		return nil, nil, err
+	if account == nil {
+		var err error
+		account, err = s.accountTests.accountRepo.GetByID(ctx, plan.AccountID)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	if account == nil {
 		return nil, nil, ErrAccountNotFound
@@ -242,7 +246,7 @@ func (s *ScheduledTestService) eligibleQualityModels(ctx context.Context, plan *
 	candidate.PelicanConfig = cloneQualityPelicanConfig(plan.PelicanConfig)
 	candidate.PelicanConfig.ModelIDs = allowed
 	candidate.ModelID = allowed[0]
-	found, missing, err := s.supportedQualityModels(ctx, &candidate)
+	found, missing, err := s.supportedQualityModels(ctx, &candidate, account)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -256,8 +260,10 @@ func (s *ScheduledTestService) eligibleQualityModels(ctx context.Context, plan *
 }
 
 func (s *ScheduledTestService) validateQualityAccountModels(ctx context.Context, plan *ScheduledTestPlan) error {
+	var account *Account
 	if plan.PelicanConfig != nil && plan.PelicanConfig.Quality != nil && s.accountTests != nil {
-		account, err := s.accountTests.accountRepo.GetByID(ctx, plan.AccountID)
+		var err error
+		account, err = s.accountTests.accountRepo.GetByID(ctx, plan.AccountID)
 		if err != nil {
 			return err
 		}
@@ -271,7 +277,7 @@ func (s *ScheduledTestService) validateQualityAccountModels(ctx context.Context,
 		}
 	}
 
-	_, unsupported, err := s.eligibleQualityModels(ctx, plan)
+	_, unsupported, err := s.eligibleQualityModels(ctx, plan, account)
 	if err != nil {
 		return err
 	}
@@ -283,7 +289,7 @@ func (s *ScheduledTestService) validateQualityAccountModels(ctx context.Context,
 
 // Work on a private snapshot: the group template retains the complete selection.
 func (s *ScheduledTestService) filterQualityTemplatePlan(ctx context.Context, plan *ScheduledTestPlan) (bool, error) {
-	supported, _, err := s.eligibleQualityModels(ctx, plan)
+	supported, _, err := s.eligibleQualityModels(ctx, plan, nil)
 	if err != nil {
 		return false, err
 	}
