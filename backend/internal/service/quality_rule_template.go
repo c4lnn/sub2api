@@ -327,7 +327,7 @@ func (s *ScheduledTestService) DeleteQualityTemplate(ctx context.Context, id int
 
 // SyncQualityTemplates reconciles renamed accounts and covers newly matching accounts.
 func (s *ScheduledTestService) SyncQualityTemplates(ctx context.Context) (int, error) {
-	if s.templateRepo == nil {
+	if s == nil || s.templateRepo == nil {
 		return 0, nil
 	}
 	reconcileErr := s.templateRepo.ReconcileRenamedAccounts(ctx)
