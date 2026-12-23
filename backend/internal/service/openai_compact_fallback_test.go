@@ -385,7 +385,7 @@ func TestOpenAIGatewayForwardRetriesExplicitNativeCompactSSEFailureBeforeOutput(
 
 func TestOpenAIGatewayForwardRetriesStreamingCompactFailureBeforeOutput(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	body := []byte(`{"model":"gpt-5.5","stream":true,"instructions":"compact-test","input":[{"type":"message","role":"user","content":"hello"},{"type":"compaction_trigger"}]}`)
+	body := []byte(`{"model":"gpt-5.5","service_tier":"priority","stream":true,"instructions":"compact-test","input":[{"type":"message","role":"user","content":"hello"},{"type":"compaction_trigger"}]}`)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
@@ -394,7 +394,7 @@ func TestOpenAIGatewayForwardRetriesStreamingCompactFailureBeforeOutput(t *testi
 	MarkOpenAINativeCompactionV2(c)
 
 	failed := "event: response.failed\n" +
-		`data: {"type":"response.failed","response":{"status":"failed","error":{"code":"context_length_exceeded","message":"context window exceeded"}}}` + "\n\n"
+		`data: {"type":"response.failed","response":{"status":"failed","service_tier":"flex","error":{"code":"context_length_exceeded","message":"context window exceeded"}}}` + "\n\n"
 	completed := "event: response.completed\n" +
 		`data: {"type":"response.completed","response":{"id":"resp_compact","status":"completed","model":"gpt-5.4","output":[],"usage":{"input_tokens":1,"output_tokens":1}}}` + "\n\n"
 	upstream := &httpUpstreamRecorder{responses: []*http.Response{
@@ -419,6 +419,9 @@ func TestOpenAIGatewayForwardRetriesStreamingCompactFailureBeforeOutput(t *testi
 	require.Equal(t, "gpt-5.4", gjson.GetBytes(upstream.bodies[1], "model").String())
 	require.NotContains(t, recorder.Body.String(), "context_length_exceeded")
 	require.Contains(t, recorder.Body.String(), "response.completed")
+	require.True(t, result.serviceTierEvidence.captured)
+	require.Equal(t, gjson.GetBytes(upstream.bodies[1], "service_tier").String(), optionalStringValue(result.serviceTierEvidence.outbound))
+	require.Empty(t, result.serviceTierEvidence.response, "the failed attempt's declared tier is not evidence for the successful attempt")
 }
 
 func TestOpenAIGatewayForwardDoesNotRecurseWhenCompactFallbackAlsoFails(t *testing.T) {

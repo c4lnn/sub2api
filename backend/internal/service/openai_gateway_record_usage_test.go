@@ -1518,6 +1518,39 @@ func TestOpenAIGatewayServiceRecordUsage_ServiceTierPriorityUsesFastPricing(t *t
 	require.InDelta(t, baseCost.TotalCost*2, usageRepo.lastLog.TotalCost, 1e-10)
 }
 
+func TestOpenAIGatewayServiceRecordUsage_ObservationsDoNotChangeDirectTierBilling(t *testing.T) {
+	for _, tc := range []struct {
+		reported, billed string
+		factor           float64
+	}{
+		{"default", "default", 1},
+		{"standard", "priority", 2},
+	} {
+		t.Run(tc.reported, func(t *testing.T) {
+			group := ultrafastUsageGroup()
+			svc, input, repo, _ := ultrafastUsageHarness(t, group, false)
+			const model = "gpt-5.4"
+			input.Result = ultrafastUsageResult(t, model, "priority", tc.reported, 1000, 0, 0, 100)
+			require.NoError(t, svc.RecordUsage(context.Background(), input))
+			event := ultrafastUsageEvent(t, repo)
+			base, err := svc.billingService.CalculateCost(model, UsageTokens{InputTokens: 1000, OutputTokens: 100}, 1)
+			require.NoError(t, err)
+			wantTotal := base.TotalCost * tc.factor
+			wantActual := QuantizeUsageBillingAmount(wantTotal * group.RateMultiplier)
+			require.Positive(t, wantActual)
+			require.InDelta(t, wantTotal, event.Usage.TotalCost, 1e-12)
+			require.Equal(t, wantActual, event.Usage.ActualCost)
+			require.Equal(t, wantActual, event.Command.BalanceCost)
+			require.Equal(t, wantActual, event.Command.APIKeyQuotaCost)
+			require.Equal(t, wantActual, event.Command.APIKeyRateLimitCost)
+			require.Equal(t, tc.billed, event.Command.ServiceTier)
+			require.Equal(t, tc.billed, optionalStringValue(event.Usage.ServiceTier))
+			require.Equal(t, "priority", optionalStringValue(event.Usage.OutboundServiceTier))
+			require.Equal(t, tc.reported, optionalStringValue(event.Usage.UpstreamResponseServiceTier))
+		})
+	}
+}
+
 func TestOpenAIGatewayServiceRecordUsage_ServiceTierFlexHalvesCost(t *testing.T) {
 	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
 	userRepo := &openAIRecordUsageUserRepoStub{}

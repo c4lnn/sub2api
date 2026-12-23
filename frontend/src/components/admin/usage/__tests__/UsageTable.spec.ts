@@ -27,6 +27,7 @@ import enTiming from '@/i18n/locales/en/requestTiming'
 import zhTiming from '@/i18n/locales/zh/requestTiming'
 import enLatencyObservability from '@/i18n/locales/en/latencyObservability'
 import zhLatencyObservability from '@/i18n/locales/zh/latencyObservability'
+import type { AdminUsageLog } from '@/types'
 
 let locale: 'en' | 'zh' = 'en'
 const localizedMessages: Record<'en' | 'zh', Record<string, string>> = {
@@ -49,6 +50,8 @@ const localizedMessages: Record<'en' | 'zh', Record<string, string>> = {
     'latencyObservability.visible_text_first_ms': enLatencyObservability.visible_text_first_ms,
     'latencyObservability.response_byte_first_ms': enLatencyObservability.response_byte_first_ms,
     'latencyObservability.typedScope': enLatencyObservability.typedScope,
+    'admin.usage.upstreamResponseServiceTier': en.usage.upstreamResponseServiceTier,
+    'admin.usage.serviceTierMismatch': en.usage.serviceTierMismatch,
     'admin.usage.longContext': en.usage.longContext,
     'admin.usage.longContextPricingTooltip': en.usage.longContextPricingTooltip,
   },
@@ -71,6 +74,8 @@ const localizedMessages: Record<'en' | 'zh', Record<string, string>> = {
     'latencyObservability.visible_text_first_ms': zhLatencyObservability.visible_text_first_ms,
     'latencyObservability.response_byte_first_ms': zhLatencyObservability.response_byte_first_ms,
     'latencyObservability.typedScope': zhLatencyObservability.typedScope,
+    'admin.usage.upstreamResponseServiceTier': zh.usage.upstreamResponseServiceTier,
+    'admin.usage.serviceTierMismatch': zh.usage.serviceTierMismatch,
     'admin.usage.longContext': zh.usage.longContext,
     'admin.usage.longContextPricingTooltip': zh.usage.longContextPricingTooltip,
   },
@@ -192,6 +197,78 @@ const baseImageRow = {
   image_size_source: null,
   image_size_breakdown: null,
 }
+
+const baseTierRow: AdminUsageLog = {
+  ...baseImageRow,
+  id: 1,
+  user_id: 1,
+  api_key_id: 1,
+  account_id: 1,
+  group_id: null,
+  subscription_id: null,
+  request_id: 'req-admin-tier',
+  model: 'gpt-5.6',
+  service_tier: 'ultrafast',
+  billing_mode: 'token',
+  billing_type: 0,
+  long_context_billing_applied: false,
+  stream: false,
+  native_compaction_v2: false,
+  duration_ms: 1500,
+  first_token_ms: null,
+  image_count: 0,
+  image_size: null,
+  image_input_tokens: 0,
+  image_input_cost: 0,
+  image_output_tokens: 0,
+  image_output_cost: 0,
+  user_agent: null,
+  created_at: '2026-12-01T12:00:00Z',
+}
+
+describe('admin UsageTable outbound tier', () => {
+  it.each([
+    { language: 'en', outbound: 'priority', upstream: 'priority', primary: 'Fast' },
+    { language: 'en', outbound: ' PRIORITY ', upstream: 'FaSt', primary: 'Fast' },
+    { language: 'en', outbound: 'default', upstream: 'STANDARD', primary: 'Standard' },
+    { language: 'en', outbound: 'priority', upstream: 'default', primary: 'Fast', secondary: '↳ Upstream response: Standard' },
+    { language: 'en', outbound: 'priority', upstream: 'Provider_Turbo', primary: 'Fast', secondary: '↳ Upstream response: Provider_Turbo' },
+    { language: 'en', outbound: '', primary: 'Standard' },
+    { language: 'zh', outbound: '', upstream: 'default', primary: 'Standard' },
+    { language: 'zh', outbound: '', upstream: 'flex', primary: 'Standard', secondary: '↳ 上游响应：Flex' },
+    { language: 'en', outbound: 'flex', upstream: '', primary: 'Flex' },
+    { language: 'en', primary: '—' },
+  ] as const)('renders $outbound / $upstream in $language', async (scenario) => {
+    const previousLocale = locale
+    locale = scenario.language
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [{
+          ...baseTierRow,
+          ...('outbound' in scenario ? { outbound_service_tier: scenario.outbound } : {}),
+          ...('upstream' in scenario ? { upstream_response_service_tier: scenario.upstream } : {}),
+        }],
+        columns: [{ key: 'outbound_service_tier', label: 'Outbound tier' }],
+      },
+      global: { stubs: { EmptyState: true, Icon: true, Teleport: true } },
+    })
+    try {
+      await nextTick()
+      const cell = wrapper.get('tbody td')
+      if ('secondary' in scenario) {
+        const badge = scenario.language === 'zh' ? '档位不一致' : 'Different tier'
+        expect(cell.text()).toContain(scenario.primary)
+        expect(cell.text()).toContain(scenario.secondary)
+        expect(cell.findAll('span').some((span) => span.text() === badge)).toBe(true)
+      } else {
+        expect(cell.text()).toBe(scenario.primary)
+      }
+    } finally {
+      wrapper.unmount()
+      locale = previousLocale
+    }
+  })
+})
 
 describe('admin UsageTable tooltip', () => {
   it.each(['en', 'zh'] as const)('shows verified image failure without treating every zero charge as failure (%s)', (language) => {
@@ -461,6 +538,8 @@ describe('admin UsageTable tooltip', () => {
       account_rate_multiplier: 1,
       rate_multiplier: 1,
       service_tier: 'priority',
+      outbound_service_tier: 'flex',
+      upstream_response_service_tier: 'default',
       input_cost: 0.020285,
       output_cost: 0.00303,
       cache_creation_cost: 0,

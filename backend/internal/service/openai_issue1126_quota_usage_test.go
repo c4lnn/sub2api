@@ -28,8 +28,9 @@ func TestIssue1126QuotaUsageEvidence(t *testing.T) {
 		{"bad_nested", `{"input_tokens":3,"output_tokens":1,"input_tokens_details":{"cached_tokens":"bad"}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := []byte(`{"type":"response.failed","response":{"error":{"code":"usage_limit_reached"},"usage":` + tc.usage + `}}`)
-			result := openAIWSQuotaRejectionUsageResult(raw, "gpt-5.1", "gpt-5.1", nil, time.Time{})
+			raw := []byte(`{"type":"response.failed","response":{"error":{"code":"usage_limit_reached"},"service_tier":"default","usage":` + tc.usage + `}}`)
+			outbound := "priority"
+			result := openAIWSQuotaRejectionUsageResult(raw, "gpt-5.1", "gpt-5.1", nil, time.Time{}, &outbound)
 			if !tc.want {
 				require.Nil(t, result)
 				return
@@ -37,13 +38,17 @@ func TestIssue1126QuotaUsageEvidence(t *testing.T) {
 			require.NotNil(t, result)
 			require.True(t, result.ObservedUsageOnError)
 			require.False(t, result.SucceededForScheduling(), "observed quota usage is still a failed attempt")
+			require.True(t, result.serviceTierEvidence.captured)
+			require.Equal(t, "priority", optionalStringValue(result.serviceTierEvidence.outbound))
+			require.Equal(t, "default", result.serviceTierEvidence.response)
+			require.Nil(t, result.ServiceTier)
 			if tc.name == "explicit_zero" {
 				require.Zero(t, result.Usage.InputTokens)
 				require.Zero(t, result.Usage.OutputTokens)
 			}
 		})
 	}
-	require.Nil(t, openAIWSQuotaRejectionUsageResult([]byte(`{"usage":{},"response":{"usage":{"input_tokens":3,"output_tokens":1}}}`), "gpt-5.1", "gpt-5.1", nil, time.Time{}), "the selected usage object must be the one validated")
+	require.Nil(t, openAIWSQuotaRejectionUsageResult([]byte(`{"usage":{},"response":{"usage":{"input_tokens":3,"output_tokens":1}}}`), "gpt-5.1", "gpt-5.1", nil, time.Time{}, nil), "the selected usage object must be the one validated")
 }
 
 func TestIssue1126QuotaResetErrorEnvelope(t *testing.T) {

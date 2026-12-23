@@ -117,6 +117,17 @@ func (h *UsageHandler) List(c *gin.Context) {
 	model := c.Query("model")
 	requestID := strings.TrimSpace(c.Query("request_id"))
 	billingMode := strings.TrimSpace(c.Query("billing_mode"))
+	outboundServiceTier := strings.ToLower(strings.TrimSpace(c.Query("outbound_service_tier")))
+	switch outboundServiceTier {
+	case "default":
+		outboundServiceTier = "standard"
+	case "fast":
+		outboundServiceTier = "priority"
+	case "", "standard", "priority", "flex", "ultrafast", "auto", "scale", "uncaptured":
+	default:
+		response.BadRequest(c, "Invalid outbound_service_tier")
+		return
+	}
 
 	var requestType *int16
 	var stream *bool
@@ -210,6 +221,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 		NativeCompactionV2:    nativeCompactionV2,
 		BillingType:           billingType,
 		BillingMode:           billingMode,
+		OutboundServiceTier:   outboundServiceTier,
 		UpstreamModelMismatch: upstreamModelMismatch,
 		StartTime:             startTime,
 		EndTime:               endTime,

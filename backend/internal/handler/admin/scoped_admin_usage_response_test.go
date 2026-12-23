@@ -33,7 +33,12 @@ func TestScopedAdminUsageListDoesNotGrantNestedResourceRead(t *testing.T) {
 	privateAccount := &service.Account{ID: 11, Name: "private-account-name", Credentials: map[string]any{"access_token": "private-account-token"}}
 	for _, scoped := range []bool{true, false} {
 		t.Run(map[bool]string{true: "受限用量读取", false: "完整管理员保留响应"}[scoped], func(t *testing.T) {
-			repo := &scopedUsageResponseRepo{records: []service.UsageLog{{ID: 12, UserID: 7, APIKeyID: 8, AccountID: 11, RequestID: "request-public", RequestedModel: "requested-model", Model: "effective-model", InputTokens: 123, OutputTokens: 456, TotalCost: 1.25, ActualCost: 1, User: privateUser, APIKey: privateKey, Group: privateGroup, Subscription: privateSub, Account: privateAccount}}}
+			outbound, observed, omitted := "priority", "default", ""
+			repo := &scopedUsageResponseRepo{records: []service.UsageLog{
+				{ID: 12, UserID: 7, APIKeyID: 8, AccountID: 11, RequestID: "request-public", RequestedModel: "requested-model", Model: "effective-model", InputTokens: 123, OutputTokens: 456, TotalCost: 1.25, ActualCost: 1, User: privateUser, APIKey: privateKey, Group: privateGroup, Subscription: privateSub, Account: privateAccount, ServiceTier: &observed, OutboundServiceTier: &outbound, UpstreamResponseServiceTier: &observed},
+				{ID: 13, UserID: 7, Model: "effective-model", OutboundServiceTier: &omitted},
+				{ID: 14, UserID: 7, Model: "effective-model", ServiceTier: &observed},
+			}}
 			h := NewUsageHandler(service.NewUsageService(repo, nil, nil, nil), nil, nil, nil)
 			r := gin.New()
 			r.Use(func(c *gin.Context) {
@@ -52,9 +57,16 @@ func TestScopedAdminUsageListDoesNotGrantNestedResourceRead(t *testing.T) {
 				} `json:"data"`
 			}
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
-			require.Len(t, result.Data.Items, 1)
-			require.EqualValues(t, 1, result.Data.Total)
+			require.Len(t, result.Data.Items, 3)
+			require.EqualValues(t, 3, result.Data.Total)
 			item := result.Data.Items[0]
+			require.JSONEq(t, `"default"`, string(item["service_tier"]))
+			require.JSONEq(t, `"priority"`, string(item["outbound_service_tier"]))
+			require.JSONEq(t, `"default"`, string(item["upstream_response_service_tier"]))
+			require.JSONEq(t, `""`, string(result.Data.Items[1]["outbound_service_tier"]))
+			require.NotContains(t, result.Data.Items[1], "upstream_response_service_tier")
+			require.NotContains(t, result.Data.Items[2], "outbound_service_tier")
+			require.NotContains(t, result.Data.Items[2], "upstream_response_service_tier")
 			require.JSONEq(t, `123`, string(item["input_tokens"]))
 			require.JSONEq(t, `456`, string(item["output_tokens"]))
 			require.JSONEq(t, `1.25`, string(item["total_cost"]))

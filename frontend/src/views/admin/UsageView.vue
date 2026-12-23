@@ -106,7 +106,12 @@
         <UsageFilters v-model="filters" ref="usageFiltersRef" flat :mode="activeTab" :notice-user-id="props.observerMode ? undefined : authStore.user?.id" class="border-b border-gray-100 dark:border-dark-700/50" :start-date="startDate" :end-date="endDate" :exporting="exporting" :model-options="modelNameOptions" @change="applyFilters" @refresh="refreshData" @reset="resetFilters" @cleanup="openCleanupDialog" @export="exportToExcel">
           <template #after-reset>
             <div v-if="activeTab === 'usage' || activeTab === 'errors'" class="relative" ref="columnDropdownRef">
-<NewFeatureBadge v-if="authStore.isAdmin" :notice-id="NEW_FEATURE_NOTICES.usageUsernameColumn" :user-id="authStore.user?.id" />
+              <NewFeatureBadge v-if="authStore.isAdmin" :notice-id="NEW_FEATURE_NOTICES.usageUsernameColumn" :user-id="authStore.user?.id" />
+              <NewFeatureBadge
+                v-if="activeTab === 'usage' && authStore.isAdmin && !props.observerMode"
+                :notice-id="NEW_FEATURE_NOTICES.usageOutboundServiceTierColumn"
+                :user-id="authStore.user?.id"
+              />
               <button
                 data-testid="usage-column-settings"
                 @click="showColumnDropdown = !showColumnDropdown"
@@ -465,11 +470,13 @@ const buildUsageListParams = (
 ): AdminUsageQueryParams => {
   const requestType = filters.value.request_type
   const legacyStream = requestType ? requestTypeToLegacyStream(requestType) : filters.value.stream
+  const { outbound_service_tier, ...listFilters } = filters.value
   return {
     page,
     page_size: pageSize,
     exact_total: exactTotal,
-    ...filters.value,
+    ...listFilters,
+    ...(!props.observerMode && outbound_service_tier ? { outbound_service_tier } : {}),
     stream: legacyStream === null ? undefined : legacyStream,
     sort_by: sortState.sort_by,
     sort_order: sortState.sort_order
@@ -497,8 +504,9 @@ const loadStats = async (force = false) => {
   try {
     const requestType = filters.value.request_type
     const legacyStream = requestType ? requestTypeToLegacyStream(requestType) : filters.value.stream
+    const { outbound_service_tier: _outboundServiceTier, ...statsFilters } = filters.value
     const s = await (props.observerMode ? observerUsageAPI.getStats : adminAPI.usage.getStats)({
-      ...filters.value,
+      ...statsFilters,
       start_date: rateWindow.start,
       end_date: rateWindow.end,
       stream: legacyStream === null ? undefined : legacyStream,
@@ -672,6 +680,10 @@ const handleIpGeoBatchFailed = () => {
 const cancelExport = () => exportAbortController?.abort()
 const openCleanupDialog = () => {
   if (props.observerMode) return
+  if (filters.value.outbound_service_tier) {
+    appStore.showWarning(t('admin.usage.outboundServiceTierCleanupUnavailable'))
+    return
+  }
   if (filters.value.platform) {
     appStore.showWarning(t('admin.usage.platformCleanupUnavailable'))
     return
@@ -768,6 +780,7 @@ const allColumns = computed(() => [
   { key: 'api_key', label: t('usage.apiKeyFilter'), sortable: false },
   { key: 'account', label: t('admin.usage.account'), sortable: false },
   { key: 'model', label: t('usage.model'), sortable: true },
+  ...(!props.observerMode ? [{ key: 'outbound_service_tier', label: t('admin.usage.outboundServiceTier'), sortable: false }] : []),
   { key: 'reasoning_effort', label: t('usage.reasoningEffort'), sortable: false },
   { key: 'endpoint', label: t('usage.endpoint'), sortable: false },
   { key: 'group', label: t('admin.usage.group'), sortable: false },

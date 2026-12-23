@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,6 +156,7 @@ func ultrafastUsageResult(t *testing.T, model, requested, observed string, total
 	if requested != "" {
 		r.ServiceTier = &requested
 	}
+	r.serviceTierEvidence = observer.openAIServiceTierEvidence(r.ServiceTier)
 	return r
 }
 
@@ -186,7 +188,7 @@ func TestUltrafastUsageRecordUsageCachedTokenMatrix(t *testing.T) {
 				name, requested, observed, billed string
 				factor                            float64
 			}{
-				{"response", "", " UltraFast ", "ultrafast", 6},
+				{"response", "default", " UltraFast ", "ultrafast", 6},
 				{"fallback", "ultrafast", "", "ultrafast", 6},
 				{"downgrade", "ultrafast", "default", "default", 1},
 			} {
@@ -197,6 +199,12 @@ func TestUltrafastUsageRecordUsageCachedTokenMatrix(t *testing.T) {
 						t.Fatal(err)
 					}
 					e := ultrafastUsageEvent(t, repo)
+					if e.Usage.OutboundServiceTier == nil || *e.Usage.OutboundServiceTier != tier.requested {
+						t.Fatalf("outbound tier must remain %q after settlement", tier.requested)
+					}
+					if got := optionalStringValue(e.Usage.UpstreamResponseServiceTier); got != strings.TrimSpace(tier.observed) {
+						t.Fatalf("reported tier: %q, want %q", got, strings.TrimSpace(tier.observed))
+					}
 					im, om := 1.0, 1.0
 					if total > 272000 {
 						im, om = 2, 1.5

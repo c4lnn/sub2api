@@ -1061,11 +1061,11 @@ func TestCodexVideoReadBridgeIncrementalSSEDefaultReasoningAndClientModel(t *tes
 				mu.Unlock()
 				if turn == 1 {
 					sse := "event: response.completed\n" +
-						`data: {"type":"response.completed","response":{"id":"resp_inc_1","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"rs_1","type":"reasoning","encrypted_content":"enc_default_1","summary":[]},{"id":"fc_1","type":"function_call","call_id":"call_vr_1","name":"video_read","arguments":"{\"start\":0,\"end\":1,\"fps\":1}"}],"usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}}` + "\n\n"
+						`data: {"type":"response.completed","response":{"id":"resp_inc_1","object":"response","status":"completed","model":"gpt-5.4","service_tier":"flex","output":[{"id":"rs_1","type":"reasoning","encrypted_content":"enc_default_1","summary":[]},{"id":"fc_1","type":"function_call","call_id":"call_vr_1","name":"video_read","arguments":"{\"start\":0,\"end\":1,\"fps\":1}"}],"usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}}` + "\n\n"
 					return newOpenEndedSSEResponse(sse, "req-inc-1"), nil
 				}
 				sse := "event: response.completed\n" +
-					`data: {"type":"response.completed","response":{"id":"resp_inc_2","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":200,"output_tokens":25,"total_tokens":225}}}` + "\n\n"
+					`data: {"type":"response.completed","response":{"id":"resp_inc_2","object":"response","status":"completed","model":"gpt-5.4","service_tier":"provider_turbo","output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":200,"output_tokens":25,"total_tokens":225}}}` + "\n\n"
 				return newOpenEndedSSEResponse(sse, "req-inc-2"), nil
 			case req.URL.String() == "https://chatgpt.com/backend-api/ps/mcp":
 				if req.Method == http.MethodDelete {
@@ -1153,6 +1153,11 @@ func TestCodexVideoReadBridgeIncrementalSSEDefaultReasoningAndClientModel(t *tes
 	mu.Lock()
 	defer mu.Unlock()
 	require.Len(t, codexBodies, 2)
+	require.True(t, result.serviceTierEvidence.captured)
+	require.Equal(t, gjson.GetBytes(codexBodies[1], "service_tier").String(), optionalStringValue(result.serviceTierEvidence.outbound))
+	require.Equal(t, "provider_turbo", result.serviceTierEvidence.response)
+	require.Equal(t, "flex", result.TurnUsages[0].ObservedServiceTier)
+	require.Empty(t, result.TurnUsages[1].ObservedServiceTier)
 	for i, b := range codexBodies {
 		var includes []string
 		for _, item := range gjson.GetBytes(b, "include").Array() {
@@ -1853,12 +1858,12 @@ func TestCodexVideoReadBridgeRound3Regressions(t *testing.T) {
 					codexTurns++
 					if codexTurns == 1 {
 						sse := "event: response.completed\n" +
-							`data: {"type":"response.completed","response":{"id":"resp_t1","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"fc_1","type":"function_call","call_id":"call_1","name":"video_read","arguments":"{\"start\":0,\"end\":1,\"fps\":1}"}],"usage":{"input_tokens":120,"output_tokens":15,"total_tokens":135}}}` + "\n\n"
+							`data: {"type":"response.completed","response":{"id":"resp_t1","object":"response","status":"completed","model":"gpt-5.4","service_tier":"default","output":[{"id":"fc_1","type":"function_call","call_id":"call_1","name":"video_read","arguments":"{\"start\":0,\"end\":1,\"fps\":1}"}],"usage":{"input_tokens":120,"output_tokens":15,"total_tokens":135}}}` + "\n\n"
 						return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}, nil
 					}
 					// Empty completed response with no output items and no usage.
 					sse := "event: response.completed\n" +
-						`data: {"type":"response.completed","response":{"id":"resp_t2_empty","object":"response","status":"completed","model":"gpt-5.4","output":[]}}` + "\n\n"
+						`data: {"type":"response.completed","response":{"id":"resp_t2_empty","object":"response","status":"completed","model":"gpt-5.4","service_tier":"flex","output":[]}}` + "\n\n"
 					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}, nil
 				}
 				t.Fatalf("unexpected request: %s %s", req.Method, req.URL.String())
@@ -1882,6 +1887,8 @@ func TestCodexVideoReadBridgeRound3Regressions(t *testing.T) {
 		require.Equal(t, 120, partialRes.Usage.InputTokens)
 		require.Equal(t, 15, partialRes.Usage.OutputTokens)
 		require.Len(t, partialRes.TurnUsages, 1)
+		require.True(t, partialRes.serviceTierEvidence.captured)
+		require.Equal(t, "default", partialRes.serviceTierEvidence.response, "the unbilled second turn must not replace the first turn's tier")
 	})
 
 	t.Run("mid-turn client disconnect drains dispatched inference usage and stops subsequent rounds", func(t *testing.T) {

@@ -1115,7 +1115,7 @@ func firstRelayResponseServiceTier(message []byte) string {
 		if value.Type != gjson.String {
 			continue
 		}
-		if tier := strings.TrimSpace(value.String()); tier != "" {
+		if tier := value.String(); strings.TrimSpace(tier) != "" {
 			return tier
 		}
 	}
@@ -1126,7 +1126,7 @@ func observeRelayTurnResponseServiceTier(turn *relayTurnTiming, tier string) {
 	if turn == nil {
 		return
 	}
-	if tier = strings.TrimSpace(tier); tier != "" {
+	if tier != "" {
 		turn.terminalResponseServiceTier = tier
 	}
 }
