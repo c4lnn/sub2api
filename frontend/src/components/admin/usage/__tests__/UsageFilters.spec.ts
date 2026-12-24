@@ -1,8 +1,12 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import { createPinia } from 'pinia'
+import { reactive } from 'vue'
 
 import UsageFilters from '../UsageFilters.vue'
 import { observerUsageContext } from '../observerUsageContext'
+import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
+import { useNewFeatureNoticeStore } from '@/stores/newFeatureNotices'
 
 // --- i18n messages (only what UsageFilters needs) ---
 const messages: Record<string, string> = {
@@ -15,6 +19,14 @@ const messages: Record<string, string> = {
   'admin.usage.allModels': 'All Models',
   'admin.usage.account': 'Account',
   'admin.usage.searchAccountPlaceholder': 'Search account...',
+  'admin.usage.outboundServiceTier': 'Outbound tier',
+  'admin.usage.allOutboundServiceTiers': 'All tiers',
+  'usage.serviceTierStandard': 'Standard',
+  'usage.serviceTierPriority': 'Fast',
+  'usage.serviceTierFlex': 'Flex',
+  'usage.serviceTierUltrafast': 'Ultrafast',
+  'admin.usage.outboundServiceTierUncaptured': 'Uncaptured',
+  'admin.usage.outboundServiceTierCleanupUnavailable': 'Reset the outbound tier filter before cleaning up records.',
   'usage.type': 'Type',
   'admin.usage.allTypes': 'All Types',
   'usage.ws': 'WS',
@@ -87,13 +99,14 @@ const defaultFilters = () => ({
   native_compaction_v2: null,
   billing_type: null,
   billing_mode: null,
+  outbound_service_tier: null,
 	upstream_model_mismatch: null,
   group_id: null,
   start_date: '',
   end_date: '',
 })
 
-function mountFilters(filters = defaultFilters(), mode: 'usage' | 'errors' | 'ranking' | 'connections' | 'latency' = 'usage') {
+function mountFilters(filters = defaultFilters(), mode: NonNullable<InstanceType<typeof UsageFilters>['$props']['mode']> = 'usage') {
   return mount(UsageFilters, {
     props: {
       modelValue: filters,
@@ -330,6 +343,83 @@ describe('UsageFilters — native compaction filter', () => {
   })
 })
 
+describe('UsageFilters — outbound service tier filter', () => {
+  it('updates or clears the tier and keeps cleanup unavailable only while a tier is selected', async () => {
+    const SelectStub = {
+      name: 'Select',
+      props: ['modelValue', 'options'],
+      emits: ['update:modelValue', 'change'],
+      template: '<div />',
+    }
+    const filters = reactive(defaultFilters())
+    const wrapper = mount(UsageFilters, {
+      props: { modelValue: filters, exporting: false, startDate: '', endDate: '' },
+      global: { stubs: { Select: SelectStub, Teleport: true } },
+    })
+    const tier = wrapper.get('[data-testid="usage-outbound-service-tier-filter"]')
+    expect(tier.get('label').text()).toBe('Outbound tier')
+    const select = tier.getComponent(SelectStub)
+    expect(select.props('options')).toEqual([
+      { value: null, label: 'All tiers' },
+      { value: 'standard', label: 'Standard' },
+      { value: 'priority', label: 'Fast' },
+      { value: 'flex', label: 'Flex' },
+      { value: 'ultrafast', label: 'Ultrafast' },
+      { value: 'auto', label: 'auto' },
+      { value: 'scale', label: 'scale' },
+      { value: 'uncaptured', label: 'Uncaptured' },
+    ])
+    const cleanup = wrapper.findAll('button').find(button => button.text() === 'Cleanup')!
+    expect(cleanup.element.disabled).toBe(false)
+    select.vm.$emit('update:modelValue', 'uncaptured')
+    select.vm.$emit('change')
+    await wrapper.vm.$nextTick()
+    expect(filters.outbound_service_tier).toBe('uncaptured')
+    expect(wrapper.emitted('change')).toHaveLength(1)
+    expect(cleanup.element.disabled).toBe(true)
+    expect(wrapper.get(`#${cleanup.attributes('aria-describedby')}`).text()).toBe(messages['admin.usage.outboundServiceTierCleanupUnavailable'])
+
+    select.vm.$emit('update:modelValue', null)
+    select.vm.$emit('change')
+    await wrapper.vm.$nextTick()
+    expect(filters.outbound_service_tier).toBeUndefined()
+    expect(wrapper.emitted('change')).toHaveLength(2)
+    expect(cleanup.element.disabled).toBe(false)
+    expect(wrapper.text()).not.toContain(messages['admin.usage.outboundServiceTierCleanupUnavailable'])
+    wrapper.unmount()
+  })
+
+  it.each(['errors', 'ranking', 'connections', 'latency', 'cleanup'] as const)('does not offer the tier filter in %s', mode => {
+    const wrapper = mountFilters(defaultFilters(), mode)
+    expect(wrapper.find('[data-testid="usage-outbound-service-tier-filter"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps the filter notice dismissed after remount without dismissing the column notice', async () => {
+    const userId = 8041
+    const mountWithNotice = () => {
+      const pinia = createPinia()
+      const wrapper = mount(UsageFilters, {
+        props: { modelValue: defaultFilters(), noticeUserId: userId, exporting: false, startDate: '', endDate: '' },
+        global: { plugins: [pinia], stubs: { Select: true, Teleport: true } },
+      })
+      return { wrapper, notices: useNewFeatureNoticeStore(pinia) }
+    }
+    const badge = '[data-testid="usage-outbound-service-tier-filter"] [data-testid="new-feature-badge"]'
+    let mounted = mountWithNotice()
+    try {
+      await mounted.wrapper.get(badge).trigger('click')
+      expect(mounted.wrapper.find(badge).exists()).toBe(false)
+      mounted.wrapper.unmount()
+      mounted = mountWithNotice()
+      expect(mounted.wrapper.find(badge).exists()).toBe(false)
+      expect(mounted.notices.isDismissed(userId, NEW_FEATURE_NOTICES.usageOutboundServiceTierColumn)).toBe(false)
+    } finally {
+      mounted.wrapper.unmount()
+      localStorage.removeItem(`sub2api:new-feature-notices:v1:${userId}`)
+    }
+  })
+})
 
 describe('observer usage filters', () => {
   it('keeps export, hides user search and cleanup, and only searches own choices', async () => {
@@ -342,6 +432,7 @@ describe('observer usage filters', () => {
     await flushPromises()
     expect(ownOptions).toHaveBeenCalledWith('group')
     expect(wrapper.find('input[placeholder="Search user..."]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="usage-outbound-service-tier-filter"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('Cleanup')
     const exportButton = wrapper.findAll('button').find(button => button.text() === 'Export')!
     await exportButton.trigger('click')

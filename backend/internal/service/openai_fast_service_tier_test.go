@@ -451,6 +451,9 @@ func TestForward_ResponsesServiceTierFastNormalizedToPriorityUpstream(t *testing
 	// 计费上下文：result 携带归一化后的 tier。
 	require.NotNil(t, result.ServiceTier)
 	require.Equal(t, "priority", *result.ServiceTier)
+	require.True(t, result.serviceTierEvidence.captured)
+	require.Equal(t, "priority", optionalStringValue(result.serviceTierEvidence.outbound))
+	require.Empty(t, result.serviceTierEvidence.response)
 }
 
 func TestForward_ResponsesServiceTierOmittedStaysOmitted(t *testing.T) {
@@ -687,6 +690,9 @@ func TestForwardAsChatCompletions_KeepsOutboundAndObservedServiceTiersSeparate(t
 	require.NotNil(t, result.ServiceTier)
 	require.Equal(t, "priority", *result.ServiceTier)
 	require.Equal(t, "default", result.UpstreamResponseServiceTier)
+	require.True(t, result.serviceTierEvidence.captured)
+	require.Equal(t, "priority", optionalStringValue(result.serviceTierEvidence.outbound))
+	require.Equal(t, "default", result.serviceTierEvidence.response)
 	// 缓冲转回 Chat Completions：客户端响应里如实回显 default。
 	require.Contains(t, rec.Body.String(), `"service_tier":"default"`)
 	require.NotContains(t, rec.Body.String(), `"service_tier":"priority"`)
@@ -747,6 +753,9 @@ func TestForward_ServiceTierFilteredByPolicyBillsStandard(t *testing.T) {
 	require.False(t, gjson.GetBytes(upstream.lastBody, "service_tier").Exists(),
 		"policy filter must strip service_tier from the outbound body")
 	require.Nil(t, result.ServiceTier, "filtered request must not bill as fast")
+	require.True(t, result.serviceTierEvidence.captured)
+	require.Nil(t, result.serviceTierEvidence.outbound)
+	require.Empty(t, result.serviceTierEvidence.response)
 }
 
 // ---------------------------------------------------------------------------
@@ -793,66 +802,40 @@ func TestUpstreamResponseModelObserver_ObservesServiceTier(t *testing.T) {
 	})
 }
 
-func TestResolvedOpenAIUpstreamServiceTier(t *testing.T) {
+func TestUpstreamResponseModelObserver_ReportedServiceTier(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name, terminalField, reported, billing string
+	}{
+		{name: "early echo only"},
+		{name: "terminal wins without model", terminalField: `"default"`, reported: "default", billing: "default"},
+		{name: "raw alias", terminalField: `" FaSt "`, reported: "FaSt", billing: "priority"},
+		{name: "unknown declaration", terminalField: `"provider_turbo"`, reported: "provider_turbo"},
+		{name: "empty declaration", terminalField: `""`},
+		{name: "nonstring declaration", terminalField: `42`},
+		{name: "control at boundary", terminalField: `"default\n"`, billing: "default"},
+		{name: "maximum length", terminalField: `"` + strings.Repeat("档", 64) + `"`, reported: strings.Repeat("档", 64)},
+		{name: "oversized declaration", terminalField: `"` + strings.Repeat("档", 65) + `"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sse := "event: response.created\ndata: {\"response\":{\"service_tier\":\"priority\"}}\n\n"
+			if tc.terminalField != "" {
+				sse += "event: response.completed\ndata: {\"response\":{\"service_tier\":" + tc.terminalField + "}}\n\n"
+			}
+			observer := &upstreamResponseModelObserver{}
+			observeOpenAISSEBody(observer, sse)
+			require.Equal(t, tc.reported, observer.reportedOpenAIServiceTier())
+			require.Equal(t, tc.billing, observer.ServiceTier())
+		})
+	}
 
-	priority := func() *string { v := "priority"; return &v }()
-
-	t.Run("upstream echo stays separate from outbound tier", func(t *testing.T) {
-		gin.SetMode(gin.TestMode)
-		c, _ := gin.CreateTestContext(nil)
-		observer := beginUpstreamResponseModelObservation(c)
-		observer.ObserveOpenAI([]byte(`{"type":"response.completed","response":{"model":"gpt-5.5","service_tier":"default"}}`), "response.completed")
-
-		got := resolvedOpenAIUpstreamServiceTier(c, priority)
-		require.NotNil(t, got)
-		require.Equal(t, "priority", *got)
-		require.Equal(t, "default", observedUpstreamResponseServiceTier(c))
-	})
-
-	t.Run("no upstream echo falls back to outbound tier", func(t *testing.T) {
-		gin.SetMode(gin.TestMode)
-		c, _ := gin.CreateTestContext(nil)
-		beginUpstreamResponseModelObservation(c)
-
-		got := resolvedOpenAIUpstreamServiceTier(c, priority)
-		require.NotNil(t, got)
-		require.Equal(t, "priority", *got)
-	})
-
-	t.Run("observed tier never promotes an untiered request", func(t *testing.T) {
-		gin.SetMode(gin.TestMode)
-		c, _ := gin.CreateTestContext(nil)
-		observer := beginUpstreamResponseModelObservation(c)
-		observer.ObserveOpenAI([]byte(`{"type":"response.completed","response":{"model":"gpt-5.5","service_tier":"fast"}}`), "response.completed")
-
-		got := resolvedOpenAIUpstreamServiceTier(c, nil)
-		require.Nil(t, got)
-		require.Equal(t, "priority", observedUpstreamResponseServiceTier(c))
-	})
-
-	t.Run("no observer keeps outbound tier", func(t *testing.T) {
-		got := resolvedOpenAIUpstreamServiceTier(nil, priority)
-		require.NotNil(t, got)
-		require.Equal(t, "priority", *got)
-	})
-
-	t.Run("no observer and no outbound tier stays nil", func(t *testing.T) {
-		require.Nil(t, resolvedOpenAIUpstreamServiceTier(nil, nil))
-	})
-
-	t.Run("local observer stays separate from outbound tier", func(t *testing.T) {
+	t.Run("conflicting chat chunks are not evidence", func(t *testing.T) {
 		observer := &upstreamResponseModelObserver{}
-		observer.ObserveOpenAI([]byte(`{"type":"response.completed","response":{"model":"gpt-5.5","service_tier":"default"}}`), "response.completed")
-
-		got := resolvedOpenAIUpstreamServiceTierFromObserver(observer, priority)
-		require.NotNil(t, got)
-		require.Equal(t, "priority", *got)
-	})
-
-	t.Run("nil local observer falls back to outbound tier", func(t *testing.T) {
-		got := resolvedOpenAIUpstreamServiceTierFromObserver(nil, priority)
-		require.NotNil(t, got)
-		require.Equal(t, "priority", *got)
+		observer.ObserveOpenAI([]byte(`{"service_tier":"provider_turbo","choices":[]}`), "")
+		observer.ObserveOpenAI([]byte(`{"service_tier":"provider_turbo","choices":[]}`), "")
+		require.Equal(t, "provider_turbo", observer.reportedOpenAIServiceTier())
+		observer.ObserveOpenAI([]byte(`{"service_tier":"default","choices":[]}`), "")
+		require.Empty(t, observer.reportedOpenAIServiceTier())
+		require.Equal(t, "default", observer.ServiceTier())
 	})
 }

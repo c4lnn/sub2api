@@ -1,8 +1,11 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
+import { createPinia } from 'pinia'
 
 import UsageView from '../UsageView.vue'
+import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
+import enAdminResources from '@/i18n/locales/en/admin/resources'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
@@ -10,7 +13,8 @@ import { useAppStore } from '@/stores/app'
 import UsageCleanupDialog from '@/components/admin/usage/UsageCleanupDialog.vue'
 import { usagePerMinute } from '@/utils/usageRate'
 
-vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { id: 41 } }) }))
+const auth = vi.hoisted(() => ({ user: { id: 41 }, isAdmin: false }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 
 const { list, exportList, getStats, getSnapshotV2, getById, getModelStats, listErrorLogs, routeQuery, aoaToSheet, sheetAddAoa, saveAs, xlsxWrite, listCleanupTasks, createCleanupTask, showWarning } = vi.hoisted(() => {
   vi.stubGlobal('localStorage', {
@@ -51,6 +55,8 @@ const messages: Record<string, string> = {
   'admin.usage.failedToLoadUser': 'Failed to load user',
   'admin.usage.user': 'User',
   'admin.usage.username': 'Username',
+  'admin.usage.outboundServiceTier': enAdminResources.usage.outboundServiceTier,
+  'admin.usage.outboundServiceTierCleanupUnavailable': enAdminResources.usage.outboundServiceTierCleanupUnavailable,
 	'admin.usage.requestId': 'Request ID',
 	'admin.usage.upstreamRequestId': 'Upstream ID',
 	'latencyObservability.reasoning_first_ms': 'First reasoning event',
@@ -141,7 +147,7 @@ vi.mock('vue-router', () => ({
 
 const AppLayoutStub = { template: '<div><slot /></div>' }
 const UsageFiltersStub = defineComponent({
-  emits: ['cleanup', 'update:modelValue', 'change', 'export'],
+  emits: ['cleanup', 'update:modelValue', 'change', 'export', 'refresh', 'reset'],
   setup(_, { expose }) {
     const userKeyword = ref('')
     let userSearchRevision = 0
@@ -180,6 +186,7 @@ const LatencyObservabilityPanelStub = {
   template: '<div data-test="latency-tab" />',
 }
 const UserTokenRankingStub = {
+  props: ['filters'],
   emits: ['select-user'],
   template: '<div data-test="ranking"><button class="pick-user" @click="$emit(\'select-user\', 5, \'rank@test.com\')">pick</button></div>',
 }
@@ -414,7 +421,7 @@ describe('admin UsageView route filters', () => {
   })
 })
 
-describe('admin UsageView native compaction filter', () => {
+describe('admin UsageView list filters', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     list.mockReset().mockResolvedValue({ items: [], total: 0, pages: 0 })
@@ -476,6 +483,58 @@ describe('admin UsageView native compaction filter', () => {
     expect(getStats).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: null }))
     expect(getModelStats).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: null }))
     expect(getSnapshotV2).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: null }))
+  })
+
+  it('keeps outbound tier on list pagination, sort and refresh, blocks cleanup, and drops it on reset', async () => {
+    const wrapper = mountRouteFilteredUsageView()
+    // Vue Test Utils exposes setup bindings that are not in the public instance type.
+    const vm = wrapper.vm as unknown as {
+      onDateRangeChange: (range: { startDate: string; endDate: string; preset: string | null }) => void
+      handlePageChange: (page: number) => void
+      handleSort: (key: string, order: 'asc' | 'desc') => void
+    }
+    const controls = wrapper.getComponent(UsageFiltersStub)
+    const dates = { start_date: '2026-11-01', end_date: '2026-11-07' }
+    const tierQuery = { ...dates, model: 'gpt', account_id: 7, outbound_service_tier: 'priority' }
+    vm.onDateRangeChange({ startDate: dates.start_date, endDate: dates.end_date, preset: null })
+    vm.handlePageChange(3)
+    await flushPromises()
+    expect(list.mock.lastCall?.[0]).toMatchObject({ page: 3 })
+
+    controls.vm.$emit('update:modelValue', tierQuery)
+    controls.vm.$emit('change')
+    await flushPromises()
+    expect(list.mock.lastCall?.[0]).toMatchObject({ ...tierQuery, page: 1 })
+    for (const request of [getStats, getModelStats, getSnapshotV2]) {
+      expect(request.mock.lastCall?.[0]).toMatchObject({ model: 'gpt', account_id: 7 })
+      expect(request.mock.lastCall?.[0]).not.toHaveProperty('outbound_service_tier')
+    }
+    showWarning.mockClear()
+    controls.vm.$emit('cleanup')
+    await flushPromises()
+    expect(wrapper.getComponent(UsageCleanupDialog).props('show')).toBe(false)
+    expect(showWarning).toHaveBeenCalledWith(enAdminResources.usage.outboundServiceTierCleanupUnavailable)
+
+    vm.handleSort('model', 'asc')
+    expect(list.mock.lastCall?.[0]).toMatchObject({ ...tierQuery, page: 1, sort_by: 'model', sort_order: 'asc' })
+    vm.handlePageChange(2)
+    expect(list.mock.lastCall?.[0]).toMatchObject({ ...tierQuery, page: 2, sort_by: 'model', sort_order: 'asc' })
+    controls.vm.$emit('refresh')
+    expect(list.mock.lastCall?.[0]).toMatchObject({ ...tierQuery, page: 2, sort_by: 'model', sort_order: 'asc' })
+
+    controls.vm.$emit('update:modelValue', { ...tierQuery, outbound_service_tier: undefined })
+    controls.vm.$emit('change')
+    expect(list.mock.lastCall?.[0]).not.toHaveProperty('outbound_service_tier')
+    controls.vm.$emit('cleanup')
+    await flushPromises()
+    expect(wrapper.getComponent(UsageCleanupDialog).props('show')).toBe(true)
+
+    controls.vm.$emit('update:modelValue', tierQuery)
+    controls.vm.$emit('change')
+    controls.vm.$emit('reset')
+    expect(list.mock.lastCall?.[0]).toMatchObject({ page: 1 })
+    expect(list.mock.lastCall?.[0]).not.toHaveProperty('outbound_service_tier')
+    wrapper.unmount()
   })
 })
 
@@ -717,6 +776,77 @@ describe('admin UsageView request ID column visibility', () => {
     )
   })
 
+  it('persists outbound tier visibility and dismisses its badge independently of the username badge', async () => {
+    const saved = new Map([
+      ['usage-hidden-columns', JSON.stringify(['username', 'request_id', 'upstream_request_id', 'user_agent'])],
+      ['usage-hidden-columns-version', 'upstream-request-id-hidden-by-default'],
+    ])
+    vi.mocked(localStorage.getItem).mockImplementation(key => saved.get(key) ?? null)
+    vi.mocked(localStorage.setItem).mockImplementation((key, value) => { saved.set(key, value) })
+    listErrorLogs.mockResolvedValue({ items: [], total: 0, pages: 0 })
+    auth.isAdmin = true
+    const mountView = () => mount(UsageView, {
+      global: {
+        plugins: [createPinia()],
+        stubs: {
+          AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
+          UsageTable: UsageTableStub, UsageExportProgress: true, UsageCleanupDialog: true,
+          UserBalanceHistoryModal: true, AuditLogModal: true, Pagination: true, Select: true,
+          DateRangePicker: true, Icon: true, TokenUsageTrend: true, ModelDistributionChart: true,
+          GroupDistributionChart: true, EndpointDistributionChart: true, UserTokenRanking: true,
+          ErrorRequestInsights: true, OpsErrorLogTable: true, OpsErrorDetailModal: true,
+        },
+      },
+    })
+    let wrapper = mountView()
+    const columns = () => wrapper.getComponent(UsageTableStub).props('columns') as { key: string; label: string; sortable: boolean }[]
+    const keys = () => columns().map(column => column.key)
+    const modelGroup = () => keys().slice(keys().indexOf('model'), keys().indexOf('endpoint'))
+    const badge = (id: string) => wrapper.findAllComponents(NewFeatureBadge).find(candidate => candidate.props('noticeId') === id)
+    const outboundBadge = () => badge('usage-outbound-service-tier-column')
+    const usernameBadge = () => badge('usage-username-column-20261129')
+    const openColumns = () => wrapper.get('[data-testid="usage-column-settings"]').trigger('click')
+    const outboundToggle = () => wrapper.get('[data-testid="usage-column-toggle-outbound_service_tier"]')
+    const switchTab = (tab: string) => wrapper.findAll('[data-testid="usage-detail-tab"]').find(button => button.text() === `usage.tabs.${tab}`)!.trigger('click')
+    try {
+      await flushPromises()
+      expect(modelGroup()).toEqual(['model', 'outbound_service_tier', 'reasoning_effort'])
+      expect(columns().find(column => column.key === 'outbound_service_tier')).toMatchObject({ label: 'Outbound tier', sortable: false })
+      expect(keys()).not.toContain('username')
+      expect(outboundBadge()?.find('button').exists()).toBe(true)
+      expect(usernameBadge()?.find('button').exists()).toBe(true)
+
+      await switchTab('errors')
+      expect(outboundBadge()).toBeUndefined()
+      await openColumns()
+      expect(wrapper.find('[data-testid="usage-column-toggle-outbound_service_tier"]').exists()).toBe(false)
+      await openColumns()
+      await switchTab('usage')
+
+      await outboundBadge()!.get('button').trigger('click')
+      expect(outboundBadge()?.find('button').exists()).toBe(false)
+      expect(usernameBadge()?.find('button').exists()).toBe(true)
+      expect(keys()).toContain('outbound_service_tier')
+      await openColumns()
+      await outboundToggle().trigger('click')
+      expect(modelGroup()).toEqual(['model', 'reasoning_effort'])
+
+      wrapper.unmount()
+      wrapper = mountView()
+      await flushPromises()
+      expect(modelGroup()).toEqual(['model', 'reasoning_effort'])
+      expect(outboundBadge()?.find('button').exists()).toBe(false)
+      expect(usernameBadge()?.find('button').exists()).toBe(true)
+      await openColumns()
+      await outboundToggle().trigger('click')
+      expect(modelGroup()).toEqual(['model', 'outbound_service_tier', 'reasoning_effort'])
+      expect(keys()).not.toContain('username')
+    } finally {
+      wrapper.unmount()
+      auth.isAdmin = false
+    }
+  })
+
   it('shows username column by default and allows hiding it from column settings', async () => {
     const wrapper = mount(UsageView, {
       global: {
@@ -869,7 +999,7 @@ describe('admin UsageView errors tab filter forwarding', () => {
     for (const key of Object.keys(routeQuery)) delete routeQuery[key]
   })
 
-  it('forwards model/account_id/group_id to listErrorLogs on the errors tab', async () => {
+  it('keeps the outbound tier for usage without forwarding it to errors or ranking', async () => {
     const wrapper = mount(UsageView, {
       global: { stubs: {
         AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
@@ -877,7 +1007,7 @@ describe('admin UsageView errors tab filter forwarding', () => {
         UserBalanceHistoryModal: true, AuditLogModal: true, Pagination: true, Select: true,
         DateRangePicker: true, Icon: true, TokenUsageTrend: true,
         ModelDistributionChart: true, GroupDistributionChart: true, EndpointDistributionChart: true,
-        UserTokenRanking: true, OpsErrorLogTable: true, OpsErrorDetailModal: true,
+        UserTokenRanking: UserTokenRankingStub, OpsErrorLogTable: true, OpsErrorDetailModal: true,
       } },
     })
     vi.advanceTimersByTime(120)
@@ -888,6 +1018,7 @@ describe('admin UsageView errors tab filter forwarding', () => {
     vm.filters.model = 'gpt-5.3-codex'
     vm.filters.account_id = 7
     vm.filters.group_id = 3
+    vm.filters.outbound_service_tier = 'uncaptured'
     await flushPromises()
 
     // 切换到「错误请求」标签（第二个 tab 按钮）触发 loadAdminErrors
@@ -902,6 +1033,7 @@ describe('admin UsageView errors tab filter forwarding', () => {
       account_id: 7,
       group_id: 3,
     }))
+    expect(listErrorLogs.mock.lastCall?.[0]).not.toHaveProperty('outbound_service_tier')
     expect(wrapper.find('[data-testid="error-request-insights"]').exists()).toBe(true)
     expect(wrapper.findComponent(UsageStatsCards).exists()).toBe(false)
     expect(wrapper.findComponent(TokenUsageTrend).exists()).toBe(false)
@@ -916,8 +1048,10 @@ describe('admin UsageView errors tab filter forwarding', () => {
     await tabs[2].trigger('click')
     await flushPromises()
     expect(getSnapshotV2.mock.calls.length).toBeGreaterThan(chartCalls)
+    expect(wrapper.getComponent(UserTokenRankingStub).props('filters')).not.toHaveProperty('outbound_service_tier')
     await tabs[0].trigger('click')
     await flushPromises()
+    expect(list.mock.lastCall?.[0]).toMatchObject({ outbound_service_tier: 'uncaptured' })
     expect(wrapper.find('[data-testid="error-request-insights"]').exists()).toBe(false)
     expect(wrapper.findComponent(UsageStatsCards).exists()).toBe(true)
     wrapper.unmount()
@@ -1053,6 +1187,34 @@ describe('admin UsageView Excel export', () => {
 		expect(saveAs).toHaveBeenCalledTimes(1)
 	})
 
+  it('keeps the original outbound tier across all Excel pages', async () => {
+    const wrapper = mountRouteFilteredUsageView()
+    // Drive the same export handler while changing the live filter mid-export.
+    const vm = wrapper.vm as unknown as {
+      filters: { outbound_service_tier?: string }
+      exportToExcel: () => Promise<void>
+    }
+    const firstPage = Array.from({ length: 100 }, (_, index) => ({ request_id: `fast-${index + 1}`, total_cost: 0 }))
+    vm.filters.outbound_service_tier = 'priority'
+    exportList.mockImplementationOnce(async () => {
+      vm.filters.outbound_service_tier = 'uncaptured'
+      return { items: firstPage, total: 101 }
+    }).mockResolvedValueOnce({ items: [{ request_id: 'fast-101', total_cost: 0 }], total: 101 })
+
+    await vm.exportToExcel()
+
+    expect(exportList.mock.calls.map(([params]) => params)).toEqual([1, 2].map(page => expect.objectContaining({
+      page, page_size: 100, exact_total: true, outbound_service_tier: 'priority',
+    })))
+    const headers = aoaToSheet.mock.calls[0][0][0]
+    expect(headers).not.toContain(enAdminResources.usage.outboundServiceTier)
+    const requestID = headers.indexOf('Request ID')
+    expect(sheetAddAoa.mock.calls.flatMap(([, rows]) => rows.map((row: unknown[]) => row[requestID])))
+      .toEqual([...firstPage.map(row => row.request_id), 'fast-101'])
+    expect(saveAs).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
 	it('exports numeric cost components for image and text-only requests', async () => {
 		exportList.mockResolvedValueOnce({
 			items: [
@@ -1102,6 +1264,15 @@ describe('observer own usage view', () => {
       LatencyObservabilityPanel: LatencyObservabilityPanelStub,
     } },
   })
+  it('does not offer the outbound tier column in observer mode', async () => {
+    const wrapper = mountObserver()
+    await flushPromises()
+    expect(wrapper.getComponent(UsageTableStub).props('columns')).not.toContainEqual(expect.objectContaining({ key: 'outbound_service_tier' }))
+    await wrapper.get('[data-testid="usage-column-settings"]').trigger('click')
+    expect(wrapper.find('[data-testid="usage-column-toggle-outbound_service_tier"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('shows trend RPM/TPM without the admin new-feature badge', async () => {
     const wrapper = mountObserver()
     vi.advanceTimersByTime(120)
@@ -1216,7 +1387,7 @@ describe('observer own usage view', () => {
     }
     await wrapper.find('.user-click').trigger('click')
     const filter = wrapper.findComponent(UsageFiltersStub)
-    filter.vm.$emit('update:modelValue', { account_id: 7, group_id: 8, api_key_id: 9, model: 'gpt', start_date: '2026-09-01', end_date: '2026-09-02' })
+    filter.vm.$emit('update:modelValue', { account_id: 7, group_id: 8, api_key_id: 9, model: 'gpt', start_date: '2026-09-01', end_date: '2026-09-02', outbound_service_tier: 'priority' })
     filter.vm.$emit('change')
     await flushPromises()
     expect(own.list).toHaveBeenLastCalledWith(expect.objectContaining({ account_id: 7, group_id: 8, api_key_id: 9 }), expect.anything())
@@ -1229,6 +1400,9 @@ describe('observer own usage view', () => {
     await errorTab.trigger('click')
     await flushPromises()
     expect(own.listErrors).toHaveBeenCalledWith(expect.objectContaining({ start_date: '2026-09-01', account_id: 7, group_id: 8 }))
+    for (const fn of [own.list, own.getStats, own.getModelStats, own.getSnapshotV2, own.listErrors]) {
+      expect(fn.mock.calls.map(([params]) => params)).not.toContainEqual(expect.objectContaining({ outbound_service_tier: expect.anything() }))
+    }
     for (const fn of [list, exportList, getStats, getModelStats, getSnapshotV2, getById, listErrorLogs]) expect(fn).not.toHaveBeenCalled()
     wrapper.unmount()
   })

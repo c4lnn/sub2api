@@ -65,6 +65,8 @@ export const NEW_FEATURE_NOTICES = {
   accountUpstreamErrors: 'account-upstream-errors-20261129',
   proxyExitObservation: 'proxy-exit-observation-20261129',
   usageUsernameColumn: 'usage-username-column-20261129',
+  usageOutboundServiceTierColumn: 'usage-outbound-service-tier-column',
+  usageOutboundServiceTierFilter: 'usage-outbound-service-tier-filter',
   managementMCP: 'management-mcp-20261129',
   oauthApplications: 'oauth-applications-20261215',
   oauthAppIcons: 'oauth-app-icons-20261215',

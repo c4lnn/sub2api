@@ -2241,6 +2241,9 @@ export interface UsageLogAccountSummary {
 }
 
 export interface AdminUsageLog extends UsageLog {
+  // 缺席表示未采集；空串表示已确认最终请求未指定档位。
+  outbound_service_tier?: string
+  upstream_response_service_tier?: string
   upstream_model?: string | null
   upstream_reasoning_effort?: string | null
   upstream_response_model?: string | null

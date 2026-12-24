@@ -3,6 +3,8 @@ package service
 import (
 	"bytes"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -34,12 +36,43 @@ type upstreamResponseModelObserver struct {
 	terminal       string
 	conflict       bool
 
-	// firstTier holds the first non-terminal tier declaration; it is discarded
-	// when later non-terminal declarations disagree. terminalTier comes from a
-	// terminal event and always wins.
-	firstTier         string
-	firstTierConflict bool
-	terminalTier      string
+	billingTier  upstreamServiceTierDeclaration
+	reportedTier upstreamServiceTierDeclaration
+}
+
+// A terminal declaration wins; otherwise use the first declaration only when
+// all non-terminal declarations agree.
+type upstreamServiceTierDeclaration struct {
+	first    string
+	terminal string
+	conflict bool
+}
+
+func (d *upstreamServiceTierDeclaration) observe(tier string, terminal bool) {
+	if tier == "" {
+		return
+	}
+	if terminal {
+		d.terminal = tier
+		return
+	}
+	if d.first == "" {
+		d.first = tier
+		return
+	}
+	if d.first != tier {
+		d.conflict = true
+	}
+}
+
+func (d *upstreamServiceTierDeclaration) value() string {
+	if d.terminal != "" {
+		return d.terminal
+	}
+	if d.conflict {
+		return ""
+	}
+	return d.first
 }
 
 func (o *upstreamResponseModelObserver) Observe(model string, terminal bool) {
@@ -99,8 +132,9 @@ func (o *upstreamResponseModelObserver) ObserveOpenAI(payload []byte, eventType 
 	if !terminal && strings.TrimSpace(eventType) != "" {
 		return
 	}
-	tier := normalizeObservedOpenAIServiceTier(firstValidTrimmedGJSONString(payload, "response.service_tier", "service_tier"))
-	o.ObserveServiceTier(tier, terminal)
+	tier := firstValidGJSONString(payload, "response.service_tier", "service_tier")
+	o.ObserveServiceTier(normalizeObservedOpenAIServiceTier(tier), terminal)
+	o.observeReportedOpenAIServiceTier(tier, terminal)
 }
 
 func (o *upstreamResponseModelObserver) ObserveAnthropic(payload []byte) {
@@ -123,35 +157,42 @@ func (o *upstreamResponseModelObserver) ObserveAnthropic(payload []byte) {
 // terminal declaration always wins; non-terminal declarations are only trusted
 // when they agree with each other.
 func (o *upstreamResponseModelObserver) ObserveServiceTier(tier string, terminal bool) {
-	if o == nil || tier == "" {
-		return
-	}
-	if terminal {
-		o.terminalTier = tier
-		return
-	}
-	if o.firstTier == "" {
-		o.firstTier = tier
-		return
-	}
-	if o.firstTier != tier {
-		o.firstTierConflict = true
+	if o != nil {
+		o.billingTier.observe(tier, terminal)
 	}
 }
 
-// ServiceTier returns the tier the upstream reports having used, or "" when the
-// response never declared one unambiguously.
+// ServiceTier retains the upstream declaration as interpreted by the existing
+// billing path. It never reads the admin observation.
 func (o *upstreamResponseModelObserver) ServiceTier() string {
 	if o == nil {
 		return ""
 	}
-	if o.terminalTier != "" {
-		return o.terminalTier
+	return o.billingTier.value()
+}
+
+func (o *upstreamResponseModelObserver) observeReportedOpenAIServiceTier(tier string, terminal bool) {
+	if tier != "" {
+		o.reportedTier.observe(validReportedOpenAIServiceTier(tier), terminal)
 	}
-	if o.firstTierConflict {
+}
+
+func (o *upstreamResponseModelObserver) reportedOpenAIServiceTier() string {
+	if o == nil {
 		return ""
 	}
-	return o.firstTier
+	return o.reportedTier.value()
+}
+
+func validReportedOpenAIServiceTier(value string) string {
+	const maxChars = 64
+	tier := strings.TrimSpace(value)
+	if len(tier) > maxChars*utf8.UTFMax ||
+		(len(tier) > maxChars && utf8.RuneCountInString(tier) > maxChars) ||
+		!utf8.ValidString(tier) || strings.ContainsFunc(value, unicode.IsControl) {
+		return ""
+	}
+	return tier
 }
 
 // normalizeObservedOpenAIServiceTier maps a tier reported by an OpenAI response
@@ -274,18 +315,26 @@ func observedUpstreamResponseServiceTier(c *gin.Context) string {
 	return upstreamResponseModelObserverFromContext(c).ServiceTier()
 }
 
-// resolvedOpenAIUpstreamServiceTierFromObserver preserves the final outbound
-// request tier. The observed response tier remains separate on
-// OpenAIForwardResult.UpstreamResponseServiceTier and is reconciled once, at
-// usage time, where the account protocol is available. In particular, the
-// private ChatGPT Codex backend commonly reports default even for effective
-// Fast turns, while public API response tiers remain authoritative.
-func resolvedOpenAIUpstreamServiceTierFromObserver(_ *upstreamResponseModelObserver, outboundBodyTier *string) *string {
-	return outboundBodyTier
+// openAIServiceTierEvidence holds one sent request and its paired response.
+// A nil outbound tier with captured=true means the final request omitted it.
+type openAIServiceTierEvidence struct {
+	outbound *string
+	response string
+	captured bool
 }
 
-func resolvedOpenAIUpstreamServiceTier(c *gin.Context, outboundBodyTier *string) *string {
-	return resolvedOpenAIUpstreamServiceTierFromObserver(upstreamResponseModelObserverFromContext(c), outboundBodyTier)
+func (o *upstreamResponseModelObserver) openAIServiceTierEvidence(outbound *string) openAIServiceTierEvidence {
+	return openAIServiceTierEvidence{outbound: outbound, response: o.reportedOpenAIServiceTier(), captured: true}
+}
+
+func openAIServiceTierEvidenceFromContext(c *gin.Context, outbound *string) openAIServiceTierEvidence {
+	return upstreamResponseModelObserverFromContext(c).openAIServiceTierEvidence(outbound)
+}
+
+func resetReportedOpenAIServiceTier(c *gin.Context) {
+	if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
+		observer.reportedTier = upstreamServiceTierDeclaration{}
+	}
 }
 
 func observeOpenAISSEBody(observer *upstreamResponseModelObserver, body string) {
@@ -298,6 +347,10 @@ func observeOpenAISSEBody(observer *upstreamResponseModelObserver, body string) 
 }
 
 func firstValidTrimmedGJSONString(payload []byte, paths ...string) string {
+	return strings.TrimSpace(firstValidGJSONString(payload, paths...))
+}
+
+func firstValidGJSONString(payload []byte, paths ...string) string {
 	if len(payload) == 0 {
 		return ""
 	}
@@ -306,7 +359,7 @@ func firstValidTrimmedGJSONString(payload []byte, paths ...string) string {
 		if !value.Exists() || value.Type != gjson.String {
 			continue
 		}
-		if text := strings.TrimSpace(value.String()); text != "" {
+		if text := value.String(); strings.TrimSpace(text) != "" {
 			// Validate only after finding a candidate. This avoids a full validation
 			// pass on the common model-free delta path while still rejecting malformed
 			// payloads that appear to declare a value.

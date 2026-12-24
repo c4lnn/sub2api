@@ -111,6 +111,21 @@
           </div>
         </template>
 
+        <template #cell-outbound_service_tier="{ row }">
+          <div class="max-w-[16rem] space-y-0.5 whitespace-normal text-xs">
+            <span class="font-medium text-gray-900 dark:text-white">{{ outboundServiceTierLabel(row.outbound_service_tier) }}</span>
+            <div
+              v-if="hasDifferentUpstreamServiceTier(row)"
+              class="break-words pl-3 text-[11px] text-orange-600 dark:text-orange-400"
+            >
+              ↳ {{ t('admin.usage.upstreamResponseServiceTier', { tier: getUsageServiceTierLabel(row.upstream_response_service_tier, t, row.upstream_response_service_tier) }) }}
+              <span class="ml-1 inline-flex whitespace-nowrap rounded bg-orange-50 px-1 py-px text-[10px] font-medium text-orange-700 ring-1 ring-inset ring-orange-200 dark:bg-orange-500/10 dark:text-orange-300 dark:ring-orange-500/30">
+                {{ t('admin.usage.serviceTierMismatch') }}
+              </span>
+            </div>
+          </div>
+        </template>
+
         <template #cell-reasoning_effort="{ row }">
           <div v-if="hasReasoningEffortMapping(row)" data-testid="reasoning-effort-cell" class="space-y-0.5 text-xs">
             <div class="font-medium text-gray-900 dark:text-white">
@@ -589,7 +604,7 @@ import { useAppStore } from '@/stores/app'
 import { formatDateTime, formatReasoningEffort, reasoningEffortValuesEqual } from '@/utils/format'
 import { formatCacheTokens, formatMultiplier } from '@/utils/formatters'
 import { formatTokenPricePerMillion } from '@/utils/usagePricing'
-import { getUsageServiceTierLabel } from '@/utils/usageServiceTier'
+import { formatUsageServiceTier, getUsageServiceTierLabel, normalizeUsageServiceTier } from '@/utils/usageServiceTier'
 import { resolveUsageRequestType } from '@/utils/usageRequestType'
 import {
   LATENCY_BAR_FROM_CLASSES,
@@ -695,6 +710,17 @@ const userVisibleResponseModel = (row: AdminUsageLog): string => (
 )
 
 const showIpGeoToolbar = computed(() => props.columns.some((col) => col.key === 'ip_address'))
+
+const outboundServiceTierLabel = (tier?: string) => {
+  if (tier == null) return '—'
+  return getUsageServiceTierLabel(tier, t, tier)
+}
+
+const hasDifferentUpstreamServiceTier = (row: AdminUsageLog): row is AdminUsageLog & { upstream_response_service_tier: string } => {
+  const upstream = normalizeUsageServiceTier(row.upstream_response_service_tier)
+  const outbound = row.outbound_service_tier
+  return upstream !== null && (outbound == null || upstream !== formatUsageServiceTier(outbound))
+}
 
 const hasReasoningEffortMapping = (row: AdminUsageLog): boolean => {
   const requested = row.reasoning_effort?.trim() || ''

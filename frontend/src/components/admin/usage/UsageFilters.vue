@@ -102,6 +102,22 @@
           <Select v-model="filters.model" :options="modelOptions" searchable @change="emitChange" />
         </div>
 
+        <!-- Outbound service tier filter (admin usage only) -->
+        <div v-if="mode === 'usage' && !observerMode" data-testid="usage-outbound-service-tier-filter" class="w-full sm:w-auto sm:min-w-[200px]">
+          <div class="input-label flex items-center gap-1.5">
+            <label for="usage-outbound-service-tier">{{ t('admin.usage.outboundServiceTier') }}</label>
+            <NewFeatureBadge v-if="noticeUserId != null" :notice-id="NEW_FEATURE_NOTICES.usageOutboundServiceTierFilter" :user-id="noticeUserId" compact />
+          </div>
+          <Select
+            id="usage-outbound-service-tier"
+            :model-value="filters.outbound_service_tier ?? null"
+            :options="outboundServiceTierOptions"
+            :aria-label="t('admin.usage.outboundServiceTier')"
+            @update:model-value="filters.outbound_service_tier = $event ?? undefined"
+            @change="emitChange"
+          />
+        </div>
+
         <!-- Account Filter -->
         <div ref="accountSearchRef" class="usage-filter-dropdown relative w-full sm:w-auto sm:min-w-[220px]">
           <label class="input-label">{{ t('admin.usage.account') }}</label>
@@ -204,7 +220,15 @@
         </button>
         <slot name="after-reset" />
         <template v-if="mode === 'usage'">
-          <button v-if="!observerMode" type="button" @click="$emit('cleanup')" :disabled="!!filters.platform" :title="filters.platform ? t('admin.usage.platformCleanupUnavailable') : undefined" class="btn btn-danger">
+          <button
+            v-if="!observerMode"
+            type="button"
+            :disabled="cleanupUnavailableReason != null"
+            :title="filters.outbound_service_tier ? undefined : cleanupUnavailableReason"
+            :aria-describedby="filters.outbound_service_tier ? 'usage-outbound-tier-cleanup-hint' : undefined"
+            class="btn btn-danger"
+            @click="$emit('cleanup')"
+          >
             {{ t('admin.usage.cleanup.button') }}
           </button>
           <button type="button" @click="$emit('export')" :disabled="exporting" class="btn btn-primary">
@@ -214,6 +238,13 @@
       </div>
     </div>
     <p v-if="showPlatformFilter" id="usage-platform-hint" class="mt-3 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.usage.platformHistoryHint') }}</p>
+    <p
+      v-if="showActions && mode === 'usage' && !observerMode && filters.outbound_service_tier"
+      id="usage-outbound-tier-cleanup-hint"
+      class="mt-2 text-right text-xs text-gray-500 dark:text-gray-400"
+    >
+      {{ cleanupUnavailableReason }}
+    </p>
   </div>
 </template>
 
@@ -225,6 +256,7 @@ import { observerUsageContext } from './observerUsageContext'
 import { adminAPI } from '@/api/admin'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
+import { getUsageServiceTierLabel } from '@/utils/usageServiceTier'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
@@ -357,6 +389,21 @@ const billingModeOptions = ref<SelectOption[]>([
   { value: 'image', label: t('admin.usage.billingModeImage') },
   { value: 'video', label: t('admin.usage.billingModeVideo') }
 ])
+
+const outboundServiceTierOptions = computed<SelectOption[]>(() => [
+  { value: null, label: t('admin.usage.allOutboundServiceTiers') },
+  ...['standard', 'priority', 'flex', 'ultrafast', 'auto', 'scale'].map((value) => ({
+    value,
+    label: getUsageServiceTierLabel(value, t),
+  })),
+  { value: 'uncaptured', label: t('admin.usage.outboundServiceTierUncaptured') },
+])
+
+const cleanupUnavailableReason = computed(() => {
+  if (filters.value.outbound_service_tier) return t('admin.usage.outboundServiceTierCleanupUnavailable')
+  if (filters.value.platform) return t('admin.usage.platformCleanupUnavailable')
+  return undefined
+})
 
 const upstreamModelMismatchOptions = ref<SelectOption[]>([
   { value: null, label: t('admin.usage.allUpstreamModelAudit') },

@@ -39,6 +39,15 @@ func (s *userUsageRepoCapture) ListWithFilters(ctx context.Context, params pagin
 	}, nil
 }
 
+func (s *userUsageRepoCapture) GetByID(_ context.Context, id int64) (*service.UsageLog, error) {
+	for i := range s.listRows {
+		if s.listRows[i].ID == id {
+			return &s.listRows[i], nil
+		}
+	}
+	return nil, service.ErrUsageLogNotFound
+}
+
 func (s *userUsageRepoCapture) GetStatsWithFilters(ctx context.Context, filters usagestats.UsageLogFilters) (*usagestats.UsageStats, error) {
 	s.statsFilters = filters
 	if s.stats != nil {
@@ -263,6 +272,35 @@ func TestUserUsageListKeepsUserBillingAndIPWithoutAdminCostFields(t *testing.T) 
 	require.NotContains(t, body, "billing_tier")
 	require.NotContains(t, body, "channel_id")
 	require.NotContains(t, body, `"account":`)
+}
+
+func TestUserAndObserverUsageKeepBillingTierWithoutTierObservations(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	outbound, observed := "priority", "default"
+	repo := &userUsageRepoCapture{listRows: []service.UsageLog{{
+		ID: 1, UserID: 42, Model: "gpt-5", ServiceTier: &observed,
+		OutboundServiceTier: &outbound, UpstreamResponseServiceTier: &observed,
+	}}}
+	for _, role := range []string{"user", service.RoleObserver} {
+		t.Run(role, func(t *testing.T) {
+			h := NewUsageHandler(service.NewUsageService(repo, nil, nil, nil), nil, nil, nil, nil)
+			router := gin.New()
+			router.Use(func(c *gin.Context) {
+				c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 42})
+				c.Set(string(middleware2.ContextKeyUserRole), role)
+			})
+			router.GET("/usage", h.List)
+			router.GET("/usage/:id", h.GetByID)
+			for _, path := range []string{"/usage", "/usage/1"} {
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				require.Contains(t, rec.Body.String(), `"service_tier":"default"`)
+				require.NotContains(t, rec.Body.String(), "outbound_service_tier")
+				require.NotContains(t, rec.Body.String(), "upstream_response_service_tier")
+			}
+		})
+	}
 }
 
 func TestUserUsageListIncludesUpstreamResponseModelOnlyWhenEnabled(t *testing.T) {

@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
 
@@ -155,6 +157,7 @@ func ultrafastUsageResult(t *testing.T, model, requested, observed string, total
 	if requested != "" {
 		r.ServiceTier = &requested
 	}
+	r.serviceTierEvidence = observer.openAIServiceTierEvidence(r.ServiceTier)
 	return r
 }
 
@@ -186,7 +189,7 @@ func TestUltrafastUsageRecordUsageCachedTokenMatrix(t *testing.T) {
 				name, requested, observed, billed string
 				factor                            float64
 			}{
-				{"response", "", " UltraFast ", "ultrafast", 6},
+				{"response", "default", " UltraFast ", "ultrafast", 6},
 				{"fallback", "ultrafast", "", "ultrafast", 6},
 				{"downgrade", "ultrafast", "default", "default", 1},
 			} {
@@ -197,6 +200,12 @@ func TestUltrafastUsageRecordUsageCachedTokenMatrix(t *testing.T) {
 						t.Fatal(err)
 					}
 					e := ultrafastUsageEvent(t, repo)
+					if e.Usage.OutboundServiceTier == nil || *e.Usage.OutboundServiceTier != tier.requested {
+						t.Fatalf("outbound tier must remain %q after settlement", tier.requested)
+					}
+					if got := optionalStringValue(e.Usage.UpstreamResponseServiceTier); got != strings.TrimSpace(tier.observed) {
+						t.Fatalf("reported tier: %q, want %q", got, strings.TrimSpace(tier.observed))
+					}
 					im, om := 1.0, 1.0
 					if total > 272000 {
 						im, om = 2, 1.5
@@ -319,6 +328,39 @@ func TestUltrafastUsageExplicitZeroCacheWrite(t *testing.T) {
 	}
 	e := ultrafastUsageEvent(t, repo)
 	ultrafastUsageNear(t, "explicit free cache creation stays zero", 0, e.Usage.CacheCreationCost)
+}
+
+func TestOpenAIGatewayServiceRecordUsage_ObservationsDoNotChangeDirectTierBilling(t *testing.T) {
+	for _, tc := range []struct {
+		reported, billed string
+		factor           float64
+	}{
+		{"default", "default", 1},
+		{"standard", "priority", 2},
+	} {
+		t.Run(tc.reported, func(t *testing.T) {
+			group := ultrafastUsageGroup()
+			svc, input, repo, _ := ultrafastUsageHarness(t, group, false)
+			const model = "gpt-5.4"
+			input.Result = ultrafastUsageResult(t, model, "priority", tc.reported, 1000, 0, 0, 100)
+			require.NoError(t, svc.RecordUsage(context.Background(), input))
+			event := ultrafastUsageEvent(t, repo)
+			base, err := svc.billingService.CalculateCost(model, UsageTokens{InputTokens: 1000, OutputTokens: 100}, 1)
+			require.NoError(t, err)
+			wantTotal := base.TotalCost * tc.factor
+			wantActual := QuantizeUsageBillingAmount(wantTotal * group.RateMultiplier)
+			require.Positive(t, wantActual)
+			require.InDelta(t, wantTotal, event.Usage.TotalCost, 1e-12)
+			require.Equal(t, wantActual, event.Usage.ActualCost)
+			require.Equal(t, wantActual, event.Command.BalanceCost)
+			require.Equal(t, wantActual, event.Command.APIKeyQuotaCost)
+			require.Equal(t, wantActual, event.Command.APIKeyRateLimitCost)
+			require.Equal(t, tc.billed, event.Command.ServiceTier)
+			require.Equal(t, tc.billed, optionalStringValue(event.Usage.ServiceTier))
+			require.Equal(t, "priority", optionalStringValue(event.Usage.OutboundServiceTier))
+			require.Equal(t, tc.reported, optionalStringValue(event.Usage.UpstreamResponseServiceTier))
+		})
+	}
 }
 
 // The account switch controls response-based settlement. A client explicitly

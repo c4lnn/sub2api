@@ -142,6 +142,11 @@ type UsageLog struct {
 	// ServiceTier records the billable request tier, e.g. OpenAI "priority" / "flex"
 	// or Anthropic "fast".
 	ServiceTier *string
+	// OutboundServiceTier is the OpenAI tier sent upstream; nil means unobserved,
+	// while an empty value means the observed request omitted service_tier.
+	OutboundServiceTier *string `json:"-"`
+	// UpstreamResponseServiceTier is the upstream's OpenAI tier declaration, not a billing input.
+	UpstreamResponseServiceTier *string `json:"-"`
 	// ReasoningEffort is the effective effort recorded for this request after
 	// group policy rewriting and model-family remapping (e.g. max -> xhigh).
 	// OpenAI: "low" / "medium" / "high" / "xhigh"; Claude: "low" / "medium" / "high" / "max".

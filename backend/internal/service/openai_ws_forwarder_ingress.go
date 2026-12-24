@@ -2306,6 +2306,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					FirstActualContentMs:   firstActualContentMs,
 					FirstActualContentKind: firstActualContentKind,
 					Duration:               time.Since(turnStart), streamReadIncomplete: true,
+					serviceTierEvidence: responseModelObserver.openAIServiceTierEvidence(extractOpenAIServiceTierFromBody(payload)),
 				}
 			}
 		}()
@@ -2388,7 +2389,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				lease.MarkBroken()
 				failure := s.newOpenAIWSRateLimitFailoverError(account, lease.HandshakeHeaders(), upstreamMessage, message)
 				failure.openaiWSExplicitAccountRejection = true
-				return openAIWSQuotaRejectionUsageResult(upstreamMessage, originalModel, mappedModel, lease.HandshakeHeaders(), turnStart), failure
+				return openAIWSQuotaRejectionUsageResult(upstreamMessage, originalModel, mappedModel, lease.HandshakeHeaders(), turnStart, extractOpenAIServiceTierFromBody(payload)), failure
 			}
 			if (eventType == "error" || eventType == "response.failed") && !wroteDownstream && turn == 1 && !smartStrict && wsHeaders.Get(openAIWSTurnStateHeader) == "" && usage.InputTokens == 0 && usage.OutputTokens == 0 {
 				if failure := s.observeMediaEvent(ctx, c, account, mappedModel, nil, upstreamMessage, true); failure != nil && failure.ShouldRetryNextAccount() {
@@ -2629,6 +2630,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					)
 				}
 				imageCount := imageCounter.Count()
+				serviceTier := extractOpenAIServiceTierFromBody(payload)
 				result := &OpenAIForwardResult{
 					RequestID:                     responseID,
 					Usage:                         usage,
@@ -2639,7 +2641,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					UpstreamResponseModel:         responseModelObserver.Model(),
 					UpstreamResponseModelConflict: responseModelObserver.Conflict(),
 					UpstreamResponseServiceTier:   responseModelObserver.ServiceTier(),
-					ServiceTier:                   resolvedOpenAIUpstreamServiceTierFromObserver(responseModelObserver, extractOpenAIServiceTierFromBody(payload)),
+					ServiceTier:                   serviceTier,
+					serviceTierEvidence:           responseModelObserver.openAIServiceTierEvidence(serviceTier),
 					ReasoningEffort:               ApplyThinkingEnabledFallback(extractOpenAIReasoningEffortFromBody(payload, mappedModel, originalModel), payload, mappedModel),
 					RequestedReasoningEffort:      requestedReasoningEffort,
 					Stream:                        reqStream,
