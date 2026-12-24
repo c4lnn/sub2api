@@ -76,8 +76,9 @@ type QualityRuleTemplateRepository interface {
 	Update(ctx context.Context, template *QualityRuleTemplate) (*QualityRuleTemplate, error)
 	// Delete removes the template and returns the rules it had created that still exist.
 	Delete(ctx context.Context, id int64) ([]int64, error)
-	// ReconcileRenamedAccounts releases obsolete name-based links when their plans can be removed.
-	ReconcileRenamedAccounts(ctx context.Context) error
+	// ReconcileRenamedAccounts transfers obsolete links or removes them if no target qualifies.
+	// prepare performs model discovery outside the write transaction. A nil plan skips the candidate.
+	ReconcileRenamedAccounts(ctx context.Context, templates []*QualityRuleTemplate, prepare func(context.Context, *QualityRuleTemplate, QualityTemplateAccount) (*ScheduledTestPlan, error)) (int, error)
 	// MatchingAccounts uses the same predicates as the admin account list.
 	MatchingAccounts(ctx context.Context, filter QualityRuleAccountFilter) ([]QualityTemplateAccount, error)
 	LinkedAccountIDs(ctx context.Context, id int64) (map[int64]struct{}, error)
@@ -133,7 +134,8 @@ func QualityTemplateGroupID(filter QualityRuleAccountFilter) int64 {
 	return id
 }
 
-func qualityRuleScope(cfg *PelicanTestConfig) string {
+// QualityRuleScope matches the database's per-account quality plan scopes.
+func QualityRuleScope(cfg *PelicanTestConfig) string {
 	if cfg == nil || cfg.Quality == nil {
 		return ""
 	}
@@ -330,20 +332,19 @@ func (s *ScheduledTestService) SyncQualityTemplates(ctx context.Context) (int, e
 	if s == nil || s.templateRepo == nil {
 		return 0, nil
 	}
-	reconcileErr := s.templateRepo.ReconcileRenamedAccounts(ctx)
 	templates, err := s.templateRepo.List(ctx)
 	if err != nil {
 		return 0, err
 	}
+	total, reconcileErr := s.templateRepo.ReconcileRenamedAccounts(ctx, templates, s.prepareLinkedQualityPlan)
 	var taken map[qualityScopeKey]struct{}
-	total := 0
 	for _, t := range templates {
 		if !t.Enabled {
 			continue
 		}
 		if taken == nil {
 			if taken, err = s.qualityScopesTaken(ctx); err != nil {
-				return 0, err
+				return total, errors.Join(reconcileErr, err)
 			}
 		}
 		created, err := s.syncQualityTemplate(ctx, t, taken)
@@ -367,7 +368,7 @@ func (s *ScheduledTestService) qualityScopesTaken(ctx context.Context) (map[qual
 	}
 	taken := make(map[qualityScopeKey]struct{}, len(plans))
 	for _, plan := range plans {
-		taken[qualityScopeKey{accountID: plan.AccountID, scope: qualityRuleScope(plan.PelicanConfig)}] = struct{}{}
+		taken[qualityScopeKey{accountID: plan.AccountID, scope: QualityRuleScope(plan.PelicanConfig)}] = struct{}{}
 	}
 	return taken, nil
 }
@@ -390,7 +391,7 @@ func (s *ScheduledTestService) syncQualityTemplate(ctx context.Context, t *Quali
 		return 0, err
 	}
 	now := time.Now()
-	scope, probe := qualityRuleScope(t.PelicanConfig), isOpenAICodexStateProbePlan(t.PelicanConfig)
+	scope := QualityRuleScope(t.PelicanConfig)
 	created := 0
 	var firstErr error
 	for _, account := range accounts {
@@ -401,25 +402,13 @@ func (s *ScheduledTestService) syncQualityTemplate(ctx context.Context, t *Quali
 		if _, ok := taken[key]; ok {
 			continue
 		}
-		if probe && !qualityProbeSupportsAccount(account) {
+		plan, err := s.prepareLinkedQualityPlan(ctx, t, account)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		if plan == nil {
 			continue
 		}
-		plan := t.planFor(account.ID)
-		supported, supportErr := s.filterQualityTemplatePlan(ctx, plan)
-		if supportErr != nil {
-			if firstErr == nil {
-				firstErr = supportErr
-			}
-			continue
-		}
-		if !supported {
-			continue
-		}
-		next, err := nextPlanRun(plan, now)
-		if err != nil {
-			return created, fmt.Errorf("invalid test schedule: %w", err)
-		}
-		plan.NextRunAt = &next
 		if _, err := s.templateRepo.CreateLinkedPlan(ctx, t, plan); err != nil {
 			if !errors.Is(err, ErrQualityTemplateSkipped) && firstErr == nil {
 				firstErr = err
@@ -433,6 +422,23 @@ func (s *ScheduledTestService) syncQualityTemplate(ctx context.Context, t *Quali
 		firstErr = err
 	}
 	return created, firstErr
+}
+
+func (s *ScheduledTestService) prepareLinkedQualityPlan(ctx context.Context, t *QualityRuleTemplate, account QualityTemplateAccount) (*ScheduledTestPlan, error) {
+	if isOpenAICodexStateProbePlan(t.PelicanConfig) && !qualityProbeSupportsAccount(account) {
+		return nil, nil
+	}
+	plan := t.planFor(account.ID)
+	supported, err := s.filterQualityTemplatePlan(ctx, plan)
+	if err != nil || !supported {
+		return nil, err
+	}
+	next, err := nextPlanRun(plan, time.Now())
+	if err != nil {
+		return nil, fmt.Errorf("invalid test schedule: %w", err)
+	}
+	plan.NextRunAt = &next
+	return plan, nil
 }
 
 func (s *ScheduledTestService) reloadQualityTemplate(ctx context.Context, t *QualityRuleTemplate) *QualityRuleTemplate {

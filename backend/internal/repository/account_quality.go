@@ -26,8 +26,10 @@ func (r *scheduledTestPlanRepository) TriggerQuality(ctx context.Context, id int
  pelican_config=pelican_config || jsonb_build_object('_manual_quality_run',true,'_manual_quality_run_id',gen_random_uuid()::text)
  WHERE id=$1 AND enabled AND pelican_config->'quality' IS NOT NULL AND (running_until IS NULL OR running_until<NOW())
  AND NOT EXISTS (SELECT 1 FROM account_quality_states rest WHERE rest.plan_id=scheduled_test_plans.id
- AND (rest.state->>'retest_reason'='overload' OR COALESCE((pelican_config->'quality'->>'retest_rest_minutes')::int,0)>0)
- AND (rest.state->>'retest_after')::timestamptz>NOW())`, id)
+ AND (((rest.state ? 'recovery_config' OR rest.state->>'retest_reason'='overload'
+ OR COALESCE((pelican_config->'quality'->>'retest_rest_minutes')::int,0)>0)
+ AND (rest.state->>'retest_after')::timestamptz>NOW())
+ OR (rest.state ? 'recovery_config' AND last_run_at IS NULL AND next_run_at>NOW())))`, id)
 	if err != nil {
 		return err
 	}
@@ -52,6 +54,8 @@ type qualityState struct {
 	RetestAfter     *time.Time `json:"retest_after,omitempty"`
 	RetestReason    string     `json:"retest_reason,omitempty"`
 	StateProbeModel string     `json:"state_probe_model,omitempty"`
+	// A renamed account's new rule collects evidence for the original action.
+	RecoveryConfig *service.PelicanTestConfig `json:"recovery_config,omitempty"`
 	// Transaction-local evidence, copied to the result even when restore rolls
 	// back. Never persist diagnostics as ownership or use them as a restore guard.
 	RestoreDiagnostic *service.QualityRestoreDiagnostic `json:"-"`
@@ -219,10 +223,16 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 		}
 	}
 
-	if err = checkQualityIsolationScope(plan, &state); err != nil {
-		return "action_conflict", nil
+	if state.RecoveryConfig == nil {
+		if err = checkQualityIsolationScope(plan, &state); err != nil {
+			return "action_conflict", nil
+		}
 	}
 
+	if q.Action == service.QualityActionObserveOnly && state.RecoveryConfig != nil {
+		*commit = true
+		return "observed", nil
+	}
 	if plan.PelicanConfig.Quality.Action == service.QualityActionObserveOnly && state.Action != service.QualityActionIsolateModels {
 		// Relinquish any former action without restoring or changing account
 		// settings; observation leaves BPS lifecycle to independent policies.
@@ -270,11 +280,19 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 		}
 		plan.QualityRestoreDiagnostic = diagnostic
 	}()
+	if state.RecoveryConfig != nil {
+		outcome = transferredQualityEvidence(plan, outcome)
+		action, transferErr := prepareTransferredQualityOutcome(ctx, tx, plan, outcome, status, &state)
+		if transferErr != nil || action != "" {
+			*commit = transferErr == nil && !qualityActionRollsBack(action)
+			return action, transferErr
+		}
+	}
 	if outcome == "overload" && state.Action != "" && state.Action != "disable_scheduling" {
 		return "action_conflict", nil
 	}
 	restoringSchedule := state.Action == "disable_scheduling" && outcome == "passed" && q.AutoRestore
-	if restoringSchedule && state.StateProbeModel != "" && (!directProbe || plan.ModelID != state.StateProbeModel) {
+	if restoringSchedule && state.RecoveryConfig == nil && state.StateProbeModel != "" && (!directProbe || plan.ModelID != state.StateProbeModel) {
 		return "inconclusive", nil
 	}
 	// A different owner in this scope prevents both acquisition and recovery.
@@ -304,15 +322,17 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 	}
 	// 已被本规则开过 BPS 的账号即便规则后来改了动作，也由 BPS 分支负责恢复。
 	if state.Action == service.QualityActionRemoveModel || (state.Action == "" && q.Action == service.QualityActionRemoveModel) {
-		if state.RecoveryConcurrency <= 0 {
-			state.RecoveryConcurrency = q.RecoveryConcurrency
+		if state.RecoveryConfig == nil {
+			if state.RecoveryConcurrency <= 0 {
+				state.RecoveryConcurrency = q.RecoveryConcurrency
+			}
+			state.NativeRecovery = q.TriggerOnUpstream5xx
 		}
-		state.NativeRecovery = q.TriggerOnUpstream5xx
 		action, err := applyQualityModelOutcome(ctx, tx, plan, outcome, status, state)
 		if err != nil {
 			return "", err
 		}
-		*commit = true
+		*commit = state.RecoveryConfig == nil || !qualityActionRollsBack(action)
 		return action, nil
 	}
 	if state.Action == service.QualityActionEnableBPS || (state.Action == "" && q.Action == service.QualityActionEnableBPS) {
@@ -320,7 +340,7 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 		if err != nil {
 			return "", err
 		}
-		*commit = true
+		*commit = state.RecoveryConfig == nil || !qualityActionRollsBack(action)
 		return action, nil
 	}
 	if state.Action == "" && state.FailureStreak > 0 {

@@ -93,19 +93,30 @@ func (r *qualityRuleTemplateRepository) Get(ctx context.Context, id int64) (*ser
 }
 
 func (r *qualityRuleTemplateRepository) Create(ctx context.Context, t *service.QualityRuleTemplate) (*service.QualityRuleTemplate, error) {
-	if err := validateQualityGroupReferences(ctx, r.db, t.PelicanConfig); err != nil {
-		return nil, err
-	}
 	filter, err := marshalQualityRuleAccountFilter(t.AccountFilter)
 	if err != nil {
 		return nil, err
 	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := lockQualityTemplateWrites(ctx, tx); err != nil {
+		return nil, err
+	}
+	if err := validateQualityGroupReferences(ctx, tx, t.PelicanConfig); err != nil {
+		return nil, err
+	}
 	var id int64
-	if err := r.db.QueryRowContext(ctx, `
+	if err := tx.QueryRowContext(ctx, `
 		INSERT INTO quality_rule_templates (account_filter, model_id, cron_expression, enabled, max_results, pelican_config)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id
 	`, filter, t.ModelID, t.CronExpression, t.Enabled, t.MaxResults, marshalPelicanConfig(t.PelicanConfig)).Scan(&id); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return r.Get(ctx, id)
@@ -113,14 +124,22 @@ func (r *qualityRuleTemplateRepository) Create(ctx context.Context, t *service.Q
 
 // Update bumps updated_at, which makes any sync still holding the old version skip its accounts.
 func (r *qualityRuleTemplateRepository) Update(ctx context.Context, t *service.QualityRuleTemplate) (*service.QualityRuleTemplate, error) {
-	if err := validateQualityGroupReferences(ctx, r.db, t.PelicanConfig); err != nil {
-		return nil, err
-	}
 	filter, err := marshalQualityRuleAccountFilter(t.AccountFilter)
 	if err != nil {
 		return nil, err
 	}
-	res, err := r.db.ExecContext(ctx, `
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := lockQualityTemplateWrites(ctx, tx); err != nil {
+		return nil, err
+	}
+	if err := validateQualityGroupReferences(ctx, tx, t.PelicanConfig); err != nil {
+		return nil, err
+	}
+	res, err := tx.ExecContext(ctx, `
 		UPDATE quality_rule_templates
 		SET account_filter = $2, model_id = $3, cron_expression = $4, enabled = $5, max_results = $6,
 			pelican_config = $7, updated_at = NOW()
@@ -133,6 +152,9 @@ func (r *qualityRuleTemplateRepository) Update(ctx context.Context, t *service.Q
 		return nil, err
 	} else if n == 0 {
 		return nil, service.ErrQualityTemplateNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	return r.Get(ctx, t.ID)
 }
@@ -149,6 +171,9 @@ func (r *qualityRuleTemplateRepository) Delete(ctx context.Context, id int64) (p
 			_ = tx.Rollback()
 		}
 	}()
+	if err = lockQualityTemplateWrites(ctx, tx); err != nil {
+		return nil, err
+	}
 	var locked int64
 	err = tx.QueryRowContext(ctx, `SELECT id FROM quality_rule_templates WHERE id = $1 FOR UPDATE`, id).Scan(&locked)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -193,10 +218,7 @@ func (r *qualityRuleTemplateRepository) Delete(ctx context.Context, id int64) (p
 // exclude known exhausted OAuth snapshots without changing the admin list.
 func (r *qualityRuleTemplateRepository) MatchingAccounts(ctx context.Context, filter service.QualityRuleAccountFilter) ([]service.QualityTemplateAccount, error) {
 	accounts := &accountRepository{client: r.client}
-	rows, err := accounts.accountListFilteredQuery("", filter.Type, strings.Join(filter.Statuses, ","), filter.Search, service.QualityTemplateGroupID(filter), "").
-		Order(dbent.Asc(dbaccount.FieldID)).
-		Select(dbaccount.FieldID, dbaccount.FieldPlatform, dbaccount.FieldType, dbaccount.FieldExtra, dbaccount.FieldCredentials, dbaccount.FieldRateLimitResetAt).
-		All(ctx)
+	rows, err := qualityTemplateAccountsQuery(accounts, filter).Order(dbent.Asc(dbaccount.FieldID)).All(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -206,9 +228,20 @@ func (r *qualityRuleTemplateRepository) MatchingAccounts(ctx context.Context, fi
 		if !service.QualityTemplateQuotaAvailable(filter, accountEntityToService(row), now) {
 			continue
 		}
-		out = append(out, service.QualityTemplateAccount{ID: row.ID, Platform: row.Platform, Type: row.Type, Extra: row.Extra})
+		out = append(out, qualityTemplateAccount(row))
 	}
 	return out, nil
+}
+
+func qualityTemplateAccountsQuery(accounts *accountRepository, filter service.QualityRuleAccountFilter) *dbent.AccountQuery {
+	q := accounts.accountListFilteredQuery("", filter.Type, strings.Join(filter.Statuses, ","), filter.Search, service.QualityTemplateGroupID(filter), "")
+	q.Select(dbaccount.FieldID, dbaccount.FieldPlatform, dbaccount.FieldType, dbaccount.FieldExtra, dbaccount.FieldCredentials,
+		dbaccount.FieldRateLimitResetAt, dbaccount.FieldUpdatedAt)
+	return q
+}
+
+func qualityTemplateAccount(row *dbent.Account) service.QualityTemplateAccount {
+	return service.QualityTemplateAccount{ID: row.ID, Platform: row.Platform, Type: row.Type, Extra: row.Extra}
 }
 
 func (r *qualityRuleTemplateRepository) LinkedAccountIDs(ctx context.Context, id int64) (map[int64]struct{}, error) {
@@ -240,6 +273,9 @@ func (r *qualityRuleTemplateRepository) CreateLinkedPlan(ctx context.Context, t 
 			_ = tx.Rollback()
 		}
 	}()
+	if err = lockQualityTemplateWrites(ctx, tx); err != nil {
+		return nil, err
+	}
 	var search string
 	err = tx.QueryRowContext(ctx, `
 		SELECT COALESCE(account_filter->>'search','') FROM quality_rule_templates

@@ -98,11 +98,9 @@ func (r *scheduledTestPlanRepository) Update(ctx context.Context, plan *service.
 	defer func() { _ = tx.Rollback() }()
 	preserveOverloadRetest := plan.Enabled && plan.PelicanConfig != nil && plan.PelicanConfig.Quality != nil &&
 		plan.PelicanConfig.Quality.Action == "disable_scheduling"
-	var previousNextRunAt *time.Time
-	if preserveOverloadRetest {
-		if err := tx.QueryRowContext(ctx, `SELECT next_run_at FROM scheduled_test_plans WHERE id=$1 FOR UPDATE`, plan.ID).Scan(&previousNextRunAt); err != nil {
-			return nil, err
-		}
+	var previousNextRunAt, previousLastRunAt *time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT next_run_at,last_run_at FROM scheduled_test_plans WHERE id=$1 FOR UPDATE`, plan.ID).Scan(&previousNextRunAt, &previousLastRunAt); err != nil {
+		return nil, err
 	}
 	updated, err := scanPlan(tx.QueryRowContext(ctx, query, args...))
 	if err != nil {
@@ -114,12 +112,13 @@ func (r *scheduledTestPlanRepository) Update(ctx context.Context, plan *service.
 	}
 	// Keep the pending retest scheduled by the result transaction, which can
 	// be later than the rest deadline.
-	if preserveOverloadRetest && state.RetestReason == "overload" && state.RetestAfter != nil && state.RetestAfter.After(time.Now()) {
+	preserveTransferredRetest := plan.Enabled && state.RecoveryConfig != nil && previousLastRunAt == nil
+	if preserveTransferredRetest || (preserveOverloadRetest && state.RetestReason == "overload" && state.RetestAfter != nil && state.RetestAfter.After(time.Now())) {
 		next := state.RetestAfter
-		if previousNextRunAt != nil && previousNextRunAt.After(*next) {
+		if previousNextRunAt != nil && (next == nil || previousNextRunAt.After(*next)) {
 			next = previousNextRunAt
 		}
-		if updated.NextRunAt == nil || !updated.NextRunAt.Equal(*next) {
+		if next != nil && (updated.NextRunAt == nil || !updated.NextRunAt.Equal(*next)) {
 			if _, err = tx.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=$2 WHERE id=$1`, plan.ID, next); err != nil {
 				return nil, err
 			}
@@ -128,7 +127,7 @@ func (r *scheduledTestPlanRepository) Update(ctx context.Context, plan *service.
 	}
 	// Importing configuration cannot implicitly undo account restrictions or
 	// discard their ownership. Incompatible live isolation still rejects below.
-	if !plan.PreserveQualityState && updated.PelicanConfig != nil && updated.PelicanConfig.Quality != nil &&
+	if !plan.PreserveQualityState && state.RecoveryConfig == nil && updated.PelicanConfig != nil && updated.PelicanConfig.Quality != nil &&
 		updated.PelicanConfig.Quality.Action == service.QualityActionIsolateModels &&
 		(state.Action == "remove_groups" || state.Action == "disable_scheduling") {
 		if err = restoreQualityAccountActionForIsolation(ctx, tx, updated, &state); err != nil {
@@ -138,7 +137,7 @@ func (r *scheduledTestPlanRepository) Update(ctx context.Context, plan *service.
 	if err = checkQualityIsolationScope(updated, &state); err != nil {
 		return nil, err
 	}
-	if hasQualityCooldownOwnership(&state) {
+	if state.RecoveryConfig == nil && hasQualityCooldownOwnership(&state) {
 		account := &service.Account{}
 		var credentials, extra []byte
 		// Use the persisted account ID, never the caller's copy. This follows
@@ -159,7 +158,7 @@ func (r *scheduledTestPlanRepository) Update(ctx context.Context, plan *service.
 	if err = validateQualityGroupReferences(ctx, tx, updated.PelicanConfig); err != nil {
 		return nil, err
 	}
-	if !plan.PreserveQualityState && updated.PelicanConfig != nil && updated.PelicanConfig.Quality != nil && updated.PelicanConfig.Quality.Action == service.QualityActionObserveOnly {
+	if !plan.PreserveQualityState && state.RecoveryConfig == nil && updated.PelicanConfig != nil && updated.PelicanConfig.Quality != nil && updated.PelicanConfig.Quality.Action == service.QualityActionObserveOnly {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM account_quality_states WHERE plan_id=$1`, plan.ID); err != nil {
 			return nil, err
 		}
@@ -183,24 +182,18 @@ func (r *scheduledTestPlanRepository) Delete(ctx context.Context, id int64) erro
 	} else if err != nil {
 		return err
 	}
-	if err := deleteScheduledTestPlanTx(ctx, tx, id, false); err != nil {
+	if err := deleteScheduledTestPlanTx(ctx, tx, id); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// All callers hold the plan lock. Rename reconciliation also holds the account
-// lock and preserves account-level actions that still need their original plan.
-func deleteScheduledTestPlanTx(ctx context.Context, tx *sql.Tx, id int64, preserveAccountActions bool) error {
+// All callers hold the plan lock. Explicit deletion retains the existing
+// model-isolation and cooldown ownership guards.
+func deleteScheduledTestPlanTx(ctx context.Context, tx *sql.Tx, id int64) error {
 	state, err := readQualityState(ctx, tx, id)
 	if err != nil {
 		return err
-	}
-	if preserveAccountActions {
-		switch state.Action {
-		case "disable_scheduling", "remove_groups", service.QualityActionEnableBPS:
-			return service.QualityScopeConflict("resolve this rule's account action before unlinking it")
-		}
 	}
 	if state.Action == service.QualityActionIsolateModels || state.Models != nil || state.Groups != nil {
 		return service.QualityScopeConflict("restore this rule's isolated models and groups before deleting it")
@@ -432,9 +425,12 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
    AND EXISTS (SELECT 1 FROM accounts WHERE accounts.id=account_id AND type='oauth')
    AND ($8::timestamptz IS NULL OR last_run_at IS NULL OR last_run_at < $8 OR pelican_config->'quality'->>'action'='remove_models')))
  AND (running_until IS NULL OR running_until < $2) AND updated_at = $5 AND next_run_at = $6
+ -- Transferred recovery keeps its inherited first retest time, even for 5xx claims.
  AND NOT EXISTS (SELECT 1 FROM account_quality_states rest WHERE rest.plan_id=scheduled_test_plans.id
- AND (rest.state->>'retest_reason'='overload' OR COALESCE((pelican_config->'quality'->>'retest_rest_minutes')::int,0)>0)
+ AND (((rest.state ? 'recovery_config' OR rest.state->>'retest_reason'='overload'
+ OR COALESCE((pelican_config->'quality'->>'retest_rest_minutes')::int,0)>0)
  AND (rest.state->>'retest_after')::timestamptz>$2)
+ OR (rest.state ? 'recovery_config' AND last_run_at IS NULL AND next_run_at>$2)))
  AND EXISTS (SELECT 1 FROM accounts WHERE accounts.id = account_id AND deleted_at IS NULL)
  AND NOT EXISTS (SELECT 1 FROM scheduled_test_plans other WHERE other.account_id = scheduled_test_plans.account_id
  AND other.id <> scheduled_test_plans.id AND other.pelican_config IS NOT NULL AND other.running_until > $2)

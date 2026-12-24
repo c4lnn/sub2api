@@ -355,6 +355,7 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 	if plan.PelicanConfig.Quality != nil {
 		qualityAction = "inconclusive"
 		outcome, apply := qualityDisposition(plan.PelicanConfig, results, s.qualityTrigger.signalState(saveCtx, plan))
+		plan.QualityRoundIncomplete = qualityRoundHasSkippedSamples(results)
 		if applyTriggeredQuality && apply && (qualityRoundHasResults(results) || plan.PelicanConfig.Quality.Action == QualityActionOpenAITwoFAAdmission) {
 			var actionErr error
 			if store, ok := s.planRepo.(Quality429Repository); ok && len(Quality429Models(plan, results)) > 0 {

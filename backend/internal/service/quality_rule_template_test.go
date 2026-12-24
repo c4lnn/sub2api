@@ -19,9 +19,9 @@ func newTemplatePlanRepo() *templatePlanRepo {
 }
 
 func (r *templatePlanRepo) add(plan *ScheduledTestPlan) (*ScheduledTestPlan, bool) {
-	scope := qualityRuleScope(plan.PelicanConfig)
+	scope := QualityRuleScope(plan.PelicanConfig)
 	for _, existing := range r.plans {
-		if existing.AccountID == plan.AccountID && qualityRuleScope(existing.PelicanConfig) == scope {
+		if existing.AccountID == plan.AccountID && QualityRuleScope(existing.PelicanConfig) == scope {
 			return nil, false
 		}
 	}
@@ -164,11 +164,11 @@ func (r *fakeTemplateRepo) Delete(_ context.Context, id int64) ([]int64, error) 
 	return ids, nil
 }
 
-func (r *fakeTemplateRepo) ReconcileRenamedAccounts(context.Context) error {
+func (r *fakeTemplateRepo) ReconcileRenamedAccounts(context.Context, []*QualityRuleTemplate, func(context.Context, *QualityRuleTemplate, QualityTemplateAccount) (*ScheduledTestPlan, error)) (int, error) {
 	if r.reconcile != nil {
 		r.reconcile()
 	}
-	return nil
+	return 0, nil
 }
 
 func (r *fakeTemplateRepo) MatchingAccounts(_ context.Context, filter QualityRuleAccountFilter) ([]QualityTemplateAccount, error) {

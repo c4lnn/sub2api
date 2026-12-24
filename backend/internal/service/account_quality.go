@@ -12,11 +12,17 @@ const QualityActionRemoveModel = "remove_models"
 const QualityActionIsolateModels = "isolate_models"
 const QualityModelIsolationKey = "quality_model_isolation"
 
+// QualityModelManualHoldReason keeps a model restricted without giving any plan ownership.
+const QualityModelManualHoldReason = "quality_manual_hold"
+
 // Quality cooldown deadlines schedule the next check, not permission to route
-// traffic. Recognize existing records too so upgrades do not reopen failed models.
+// traffic. Detached quality holds stay blocked until manually cleared.
 func IsQualityModelCooldown(entry any) bool {
 	value, _ := entry.(map[string]any)
 	reason, _ := value["reason"].(string)
+	if reason == QualityModelManualHoldReason {
+		return true
+	}
 	if !strings.HasPrefix(reason, "quality_rule:") {
 		return false
 	}
