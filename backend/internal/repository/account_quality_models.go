@@ -29,8 +29,12 @@ func checkQualityCooldownTargets(plan *service.ScheduledTestPlan, account *servi
 	if err := checkQualityIsolationScope(plan, state); err != nil {
 		return err
 	}
+	return checkQualityCooldownMappedTargets(account, state, plan.PelicanConfig.Quality.RemoveModels)
+}
+
+func checkQualityCooldownMappedTargets(account *service.Account, state *qualityState, models []string) error {
 	targets := map[string]bool{}
-	for _, model := range plan.PelicanConfig.Quality.RemoveModels {
+	for _, model := range models {
 		targets[account.GetMappedModel(model)] = true
 	}
 	for key := range state.ModelApplied {
@@ -359,6 +363,7 @@ func transitionQualityModelRound(account *service.Account, state *qualityState, 
 
 func applyQualityModelOutcome(ctx context.Context, tx *sql.Tx, plan *service.ScheduledTestPlan, outcome, status string, state qualityState) (string, error) {
 	defer func() { plan.QualityRestoreDiagnostic = state.RestoreDiagnostic }()
+	transferred := state.RecoveryConfig != nil
 	if outcome == "inconclusive" && plan.QualityModelOutcomes == nil {
 		if state.Action == "" {
 			return "inconclusive", nil
@@ -380,25 +385,51 @@ func applyQualityModelOutcome(ctx context.Context, tx *sql.Tx, plan *service.Sch
 	if err := json.Unmarshal(extra, &account.Extra); err != nil {
 		return "", err
 	}
-	if err := checkQualityCooldownTargets(plan, account, &state); err != nil {
-		return "action_conflict", nil
-	}
+	models := plan.PelicanConfig.Quality.RemoveModels
 	now := time.Now()
-	schedule, err := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow).Parse(plan.CronExpression)
-	if err != nil {
-		return "", err
+	var next time.Time
+	if transferred {
+		models = state.RecoveryConfig.Quality.RemoveModels
+		if err := checkQualityCooldownMappedTargets(account, &state, models); err != nil {
+			return "action_conflict", nil
+		}
+		limits, _ := account.Extra[qualityModelStorage(&state)].(map[string]any)
+		for model, applied := range state.ModelApplied {
+			if !cooldownEntryEqual(limits[model], applied) {
+				if state.RestoreDiagnostic == nil {
+					state.RestoreDiagnostic = qualityRestoreConflict("model_entry_changed")
+				}
+				state.RestoreDiagnostic.Models = append(state.RestoreDiagnostic.Models, model)
+			}
+		}
+		if state.RestoreDiagnostic != nil {
+			return "restore_conflict", nil
+		}
+	} else {
+		if err := checkQualityCooldownTargets(plan, account, &state); err != nil {
+			return "action_conflict", nil
+		}
+		schedule, err := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow).Parse(plan.CronExpression)
+		if err != nil {
+			return "", err
+		}
+		next = schedule.Next(now)
 	}
 	beforeConcurrency := account.Concurrency
 	restore := plan.PelicanConfig.Quality.AutoRestore || plan.PelicanConfig.Quality.TriggerOnUpstream5xx
 	var action string
-	modelActions := map[string]string{}
-	if plan.QualityModelOutcomes == nil {
-		action, err = transitionQualityModels(account, &state, plan.ID, plan.PelicanConfig.Quality.RemoveModels, schedule.Next(now), outcome, restore, now)
+	var err error
+	var modelActions map[string]string
+	if transferred || plan.QualityModelOutcomes == nil {
+		action, err = transitionQualityModels(account, &state, plan.ID, models, next, outcome, transferred || restore, now)
+		if transferred && qualityActionRollsBack(action) {
+			return action, err
+		}
 	} else {
 		allConfirmed := outcome == "passed"
 		// Apply failed models first, then passing models; a healthy peer cannot
 		// unlock the shared recovery ramp while another model remains cooled.
-		modelActions, action, err = transitionQualityModelRound(account, &state, plan.ID, plan.PelicanConfig.Quality.RemoveModels, plan.QualityModelOutcomes, schedule.Next(now), restore, now, !allConfirmed)
+		modelActions, action, err = transitionQualityModelRound(account, &state, plan.ID, models, plan.QualityModelOutcomes, next, restore, now, !allConfirmed)
 		if err != nil {
 			return "", err
 		}
@@ -409,7 +440,7 @@ func applyQualityModelOutcome(ctx context.Context, tx *sql.Tx, plan *service.Sch
 		// Model restoration is independent; the account's shared concurrency
 		// recovery still requires the complete eligible round to pass.
 		if allConfirmed && len(state.ModelRateLimits) == 0 && state.PreviousConcurrency != nil {
-			action, err = transitionQualityModels(account, &state, plan.ID, nil, schedule.Next(now), "passed", restore, now)
+			action, err = transitionQualityModels(account, &state, plan.ID, nil, next, "passed", restore, now)
 		} else if allConfirmed && action == "inconclusive" && state.Action == "" {
 			action = "passed"
 		}
@@ -477,6 +508,9 @@ func applyQualityModelOutcome(ctx context.Context, tx *sql.Tx, plan *service.Sch
 		err = qualityUpsertState(ctx, tx, plan.ID, state)
 	}
 	if err == nil {
+		if modelActions == nil && !transferred {
+			modelActions = map[string]string{}
+		}
 		plan.QualityModelActions = modelActions
 	}
 	return action, err

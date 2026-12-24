@@ -47,6 +47,8 @@ type ScheduledTestPlan struct {
 	ManualQualityRunID    string            `json:"-"`
 	QualityBatchEvaluated bool              `json:"-"`
 	QualityBatchModels    map[string]string `json:"-"`
+	// Ordinary reporting ignores skipped samples; transferred recovery cannot.
+	QualityRoundIncomplete bool `json:"-"`
 	// Request-only: importing configuration preserves this target's ownership.
 	PreserveQualityState     bool                      `json:"-"`
 	QualityRestoreDiagnostic *QualityRestoreDiagnostic `json:"-"`

@@ -14,6 +14,8 @@ func TestQualityModelCooldownSchedulingAfterDeadline(t *testing.T) {
 		blocked bool
 	}{
 		{"quality_rule:7", true},
+		{QualityModelManualHoldReason, true},
+		{QualityModelManualHoldReason + ":7", false},
 		{"upstream_429", false},
 		{"quality_rule:0", false},
 		{"quality_rule:invalid", false},

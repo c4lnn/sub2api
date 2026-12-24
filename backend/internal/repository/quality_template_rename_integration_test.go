@@ -145,6 +145,55 @@ func (f *qualityTemplateRenameFixture) accountSnapshot(account int64) string {
 	return snapshot
 }
 
+func TestQualityRuleTemplateRenameTransfersToLatestMatchingRule(t *testing.T) {
+	f := newQualityTemplateRenameFixture(t)
+	account := f.addAccount("A-001")
+	a := f.rule(f.name("A-"))
+	b := f.rule(f.name("B-"))
+	c := f.rule(f.name("C-"))
+	a.ModelID, b.ModelID, c.ModelID = "a-model", "b-model", "c-model"
+	f.createRule(a, 1)
+	bTemplate := f.createRule(b, 0)
+	cTemplate := f.createRule(c, 0)
+	old, until := f.claim(f.onlyPlan(account).ID)
+	f.rename(account, f.name("B-001"))
+	require.Zero(t, f.sync())
+	f.rename(account, f.name("C-001"))
+	require.Zero(t, f.sync())
+	f.finish(old, until, "failed", "scheduling_disabled")
+	due := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	f.exec(`UPDATE scheduled_test_plans SET next_run_at=$2 WHERE id=$1`, old.ID, due)
+	require.Equal(t, 1, f.sync())
+	next := f.onlyPlan(account)
+	require.NotEqual(t, old.ID, next.ID)
+	require.Empty(t, f.template(bTemplate.ID).PlanIDs)
+	require.Equal(t, []int64{next.ID}, f.template(cTemplate.ID).PlanIDs)
+	require.Equal(t, c.ModelID, next.ModelID)
+	require.Equal(t, due, *next.NextRunAt)
+	require.Equal(t, "disable_scheduling", qualityRestState(t, next.ID).Action)
+}
+
+func TestQualityRuleTemplateRenameBackRetainsLeasedRecovery(t *testing.T) {
+	f := newQualityTemplateRenameFixture(t)
+	account := f.addAccount("A-001")
+	a := f.createRule(f.rule(f.name("A-")), 1)
+	b := f.createRule(f.rule(f.name("B-")), 0)
+	plan, until := f.claim(f.onlyPlan(account).ID)
+	f.rename(account, f.name("B-001"))
+	require.Zero(t, f.sync())
+	f.finish(plan, until, "overload", "scheduling_disabled")
+	state := qualityRestState(t, plan.ID)
+	resting := f.onlyPlan(account)
+	f.rename(account, f.name("A-001"))
+	for range 2 {
+		require.Zero(t, f.sync())
+		require.Equal(t, resting, f.onlyPlan(account))
+		require.Equal(t, state, qualityRestState(t, plan.ID))
+		require.Equal(t, []int64{plan.ID}, f.template(a.ID).PlanIDs)
+		require.Empty(t, f.template(b.ID).PlanIDs)
+	}
+}
+
 func TestQualityRuleTemplateRenameReassignsPlan(t *testing.T) {
 	f := newQualityTemplateRenameFixture(t)
 	account, sibling := f.addAccount("A-001"), f.addAccount("A-002")
@@ -224,19 +273,18 @@ func TestQualityRuleTemplateRenameRespectsAssignmentBoundaries(t *testing.T) {
 	require.Empty(t, f.accountPlans(handDeleted))
 }
 
-func TestQualityRuleTemplateRenameChecksDurableAndLiveOwnership(t *testing.T) {
+func TestQualityRuleTemplateRenameDetachesUnmatchedOwnership(t *testing.T) {
 	for _, tc := range []struct {
 		name, state, liveField, reason string
-		keep                           bool
 	}{
-		{name: "scheduling", state: `{"action":"disable_scheduling"}`, keep: true},
-		{name: "groups", state: `{"action":"remove_groups"}`, keep: true},
-		{name: "bps", state: `{"action":"enable_bps"}`, keep: true},
-		{name: "isolated models", state: `{"models":{}}`, keep: true},
-		{name: "model cooldown", state: `{"model_applied":{"gpt-test":{}}}`, keep: true},
-		{name: "concurrency recovery", state: `{"recovery_target":20}`, keep: true},
-		{name: "live isolation", liveField: "quality_model_isolation", keep: true},
-		{name: "live cooldown", liveField: "model_rate_limits", keep: true},
+		{name: "scheduling", state: `{"action":"disable_scheduling"}`},
+		{name: "groups", state: `{"action":"remove_groups"}`},
+		{name: "bps", state: `{"action":"enable_bps"}`},
+		{name: "isolated models", state: `{"models":{}}`},
+		{name: "model cooldown", state: `{"model_applied":{"gpt-test":{}}}`},
+		{name: "concurrency recovery", state: `{"recovery_target":20}`},
+		{name: "live isolation", liveField: "quality_model_isolation"},
+		{name: "live cooldown", liveField: "model_rate_limits"},
 		{name: "another rule's cooldown", liveField: "model_rate_limits", reason: "quality_rule:999999"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -256,98 +304,123 @@ func TestQualityRuleTemplateRenameChecksDurableAndLiveOwnership(t *testing.T) {
 					account, tc.liveField, reason)
 			}
 			f.rename(account, f.name("unmatched"))
-			before := f.accountSnapshot(account)
+			var status string
+			var schedulable bool
+			var concurrency int
+			var groups []byte
+			require.NoError(t, integrationDB.QueryRow(`SELECT status,schedulable,concurrency,
+			 COALESCE((SELECT jsonb_agg(to_jsonb(g) ORDER BY g.group_id)::text FROM account_groups g WHERE g.account_id=a.id),'[]')
+			 FROM accounts a WHERE id=$1`, account).Scan(&status, &schedulable, &concurrency, &groups))
 			require.Zero(t, f.sync())
-			require.JSONEq(t, before, f.accountSnapshot(account))
-			if tc.keep {
-				require.Equal(t, []int64{plan.ID}, f.template(template.ID).PlanIDs)
-				require.Equal(t, plan, f.onlyPlan(account))
-			} else {
-				require.Empty(t, f.template(template.ID).PlanIDs)
-				require.Empty(t, f.accountPlans(account))
+			require.Empty(t, f.template(template.ID).PlanIDs)
+			require.Empty(t, f.accountPlans(account))
+			var states int
+			require.NoError(t, integrationDB.QueryRow(`SELECT count(*) FROM account_quality_states WHERE plan_id=$1`, plan.ID).Scan(&states))
+			require.Zero(t, states)
+			var currentStatus string
+			var currentSchedulable bool
+			var currentConcurrency int
+			var currentGroups []byte
+			require.NoError(t, integrationDB.QueryRow(`SELECT status,schedulable,concurrency,
+			 COALESCE((SELECT jsonb_agg(to_jsonb(g) ORDER BY g.group_id)::text FROM account_groups g WHERE g.account_id=a.id),'[]')
+			 FROM accounts a WHERE id=$1`, account).Scan(&currentStatus, &currentSchedulable, &currentConcurrency, &currentGroups))
+			require.Equal(t, status, currentStatus)
+			require.Equal(t, schedulable, currentSchedulable)
+			require.Equal(t, concurrency, currentConcurrency)
+			require.JSONEq(t, string(groups), string(currentGroups))
+			if tc.liveField != "" {
+				wantReason := tc.reason
+				if wantReason == "" {
+					wantReason = service.QualityModelManualHoldReason
+				}
+				var reason string
+				require.NoError(t, integrationDB.QueryRow(`SELECT extra->$2::text->'old-alias'->>'reason' FROM accounts WHERE id=$1`, account, tc.liveField).Scan(&reason))
+				require.Equal(t, wantReason, reason)
 			}
 		})
 	}
 }
 
-func TestQualityRuleTemplateRenameRetestUntilRecovery(t *testing.T) {
+func TestQualityRuleTemplateRenameDetachesRestingActionWithoutTarget(t *testing.T) {
 	f := newQualityTemplateRenameFixture(t)
 	account := f.addAccount("A-001")
 	a := f.createRule(f.rule(f.name("A-")), 1)
-	b := f.createRule(f.rule(f.name("B-")), 0)
+	b := f.rule(f.name("B-"))
+	b.Enabled = false
+	f.createRule(b, 0)
 	c := f.createRule(f.rule(f.name("C-")), 0)
 	plan, until := f.claim(f.onlyPlan(account).ID)
 	f.rename(account, f.name("B-001"))
 	require.Zero(t, f.sync(), "an active lease can still apply a result")
 	require.Equal(t, plan.ID, f.onlyPlan(account).ID)
 	f.finish(plan, until, "overload", "scheduling_disabled")
-
-	resting := f.onlyPlan(account)
 	state := qualityRestState(t, plan.ID)
 	require.NotNil(t, state.RetestAfter)
-	require.Equal(t, plan.ModelID, state.StateProbeModel)
-	require.Zero(t, f.sync())
-	require.Equal(t, resting, f.onlyPlan(account))
-	require.Equal(t, state, qualityRestState(t, plan.ID))
-
-	f.rename(account, f.name("A-001"))
-	require.Zero(t, f.sync())
-	require.Equal(t, resting, f.onlyPlan(account))
-	require.Equal(t, state, qualityRestState(t, plan.ID))
-	f.rename(account, f.name("B-001"))
-	f.exec(`UPDATE account_quality_states SET state=jsonb_set(state,'{retest_after}',to_jsonb(NOW()-interval '1 minute')) WHERE plan_id=$1`, plan.ID)
-	require.Zero(t, f.sync(), "rest expiry does not release the scheduling action")
-	plan, until = f.claim(plan.ID)
-	f.finish(plan, until, "failed", "already_quarantined")
-	require.Zero(t, f.sync())
-
-	a.Enabled = false
-	updated, err := f.svc.UpdateQualityTemplate(f.ctx, a)
-	require.NoError(t, err)
-	require.Equal(t, 1, updated.Updated)
-	require.False(t, f.onlyPlan(account).Enabled)
-	require.Zero(t, f.sync(), "a paused rule retains recovery ownership")
-	require.Equal(t, plan.ID, f.onlyPlan(account).ID)
-
-	f.rename(account, f.name("C-001"))
-	a.Enabled, a.PelicanConfig.Quality.AutoRestore = true, false
-	_, err = f.svc.UpdateQualityTemplate(f.ctx, a)
-	require.NoError(t, err)
-	plan, until = f.claim(plan.ID)
-	f.finish(plan, until, "passed", "passed")
-	require.Zero(t, f.sync())
-	require.Equal(t, "disable_scheduling", qualityRestState(t, plan.ID).Action)
-
-	a.PelicanConfig.Quality.AutoRestore = true
-	_, err = f.svc.UpdateQualityTemplate(f.ctx, a)
-	require.NoError(t, err)
-	plan, until = f.claim(plan.ID)
-	f.finish(plan, until, "passed", "restored")
-	require.Equal(t, 1, f.sync())
+	require.Zero(t, f.sync(), "B is disabled, so A must detach without waiting for its retest")
 	require.Empty(t, f.template(a.ID).PlanIDs)
-	require.Empty(t, f.template(b.ID).PlanIDs)
-	require.Equal(t, []int64{f.onlyPlan(account).ID}, f.template(c.ID).PlanIDs)
-	restored, err := f.accounts.GetByID(f.ctx, account)
+	require.Empty(t, f.accountPlans(account))
+	f.rename(account, f.name("C-001"))
+	require.Equal(t, 1, f.sync(), "the unmatched resting plan is removed and C receives a fresh plan")
+	fresh := f.onlyPlan(account)
+	require.NotEqual(t, plan.ID, fresh.ID)
+	require.Equal(t, []int64{fresh.ID}, f.template(c.ID).PlanIDs)
+	require.Empty(t, f.template(a.ID).PlanIDs)
+	var states int
+	require.NoError(t, integrationDB.QueryRow(`SELECT count(*) FROM account_quality_states WHERE plan_id=$1`, fresh.ID).Scan(&states))
+	require.Zero(t, states, "no disposition transfers after the account first has no matching target")
+	accountRecord, err := f.accounts.GetByID(f.ctx, account)
 	require.NoError(t, err)
-	require.True(t, restored.Schedulable)
+	require.False(t, accountRecord.Schedulable, "detaching preserves the account's current disabled state")
 }
 
-func TestQualityRuleTemplateRenameAfterManualRelease(t *testing.T) {
+func TestQualityRuleTemplateRenameTransfersDespiteManualSchedulingIntent(t *testing.T) {
 	f := newQualityTemplateRenameFixture(t)
 	account := f.addAccount("A-001")
 	a := f.createRule(f.rule(f.name("A-")), 1)
 	b := f.createRule(f.rule(f.name("B-")), 0)
-	plan, until := f.claim(f.onlyPlan(account).ID)
-	f.finish(plan, until, "failed", "scheduling_disabled")
+	old, until := f.claim(f.onlyPlan(account).ID)
+	f.finish(old, until, "failed", "scheduling_disabled")
 	f.rename(account, f.name("B-001"))
-	require.Zero(t, f.sync())
-	require.NoError(t, f.accounts.SetSchedulable(accounttimer.WithManualIntent(f.ctx, 1), account, false))
 	require.Equal(t, 1, f.sync())
+	next := f.onlyPlan(account)
+	require.NotEqual(t, old.ID, next.ID)
 	require.Empty(t, f.template(a.ID).PlanIDs)
-	require.Equal(t, []int64{f.onlyPlan(account).ID}, f.template(b.ID).PlanIDs)
+	require.Equal(t, []int64{next.ID}, f.template(b.ID).PlanIDs)
+	state := qualityRestState(t, next.ID)
+	require.Equal(t, "disable_scheduling", state.Action)
+	require.NotNil(t, state.RecoveryConfig)
+	require.NoError(t, f.accounts.SetSchedulable(accounttimer.WithManualIntent(f.ctx, 1), account, false))
+	require.Zero(t, f.sync())
+	require.Equal(t, next.ID, f.onlyPlan(account).ID)
 	held, err := f.accounts.GetByID(f.ctx, account)
 	require.NoError(t, err)
 	require.False(t, held.Schedulable, "the administrator retains control of scheduling")
+}
+
+func TestQualityRuleTemplateRenameDetachesErrorAccountWithoutTarget(t *testing.T) {
+	f := newQualityTemplateRenameFixture(t)
+	account := f.addAccount("A-001")
+	template := f.createRule(f.rule(f.name("A-")), 1)
+	target := f.rule(f.name("B-"))
+	target.AccountFilter.Statuses = []string{service.StatusActive}
+	f.createRule(target, 0)
+	plan, until := f.claim(f.onlyPlan(account).ID)
+	f.finish(plan, until, "failed", "scheduling_disabled")
+	f.exec(`UPDATE accounts SET status='error' WHERE id=$1`, account)
+	f.rename(account, f.name("B-001"))
+	before := f.accountSnapshot(account)
+	require.Zero(t, f.sync())
+	require.Empty(t, f.template(template.ID).PlanIDs)
+	require.Empty(t, f.accountPlans(account))
+	require.JSONEq(t, before, f.accountSnapshot(account))
+	var stateCount int
+	require.NoError(t, integrationDB.QueryRow(`SELECT count(*) FROM account_quality_states WHERE plan_id=$1`, plan.ID).Scan(&stateCount))
+	require.Zero(t, stateCount)
+	var status string
+	var schedulable bool
+	require.NoError(t, integrationDB.QueryRow(`SELECT status,schedulable FROM accounts WHERE id=$1`, account).Scan(&status, &schedulable))
+	require.Equal(t, service.StatusError, status)
+	require.False(t, schedulable)
 }
 
 func TestQualityRuleTemplateRenameExpiredLeaseCannotApply(t *testing.T) {
@@ -392,6 +465,95 @@ func TestQualityRuleTemplateRenameDeletionIsAtomic(t *testing.T) {
 	require.Zero(t, f.sync())
 	require.Empty(t, f.template(a.ID).PlanIDs)
 	require.Empty(t, f.accountPlans(account))
+}
+
+func TestQualityRuleTemplateRenameUnreadableOwnershipRollsBack(t *testing.T) {
+	for _, field := range []string{service.QualityModelIsolationKey, "model_rate_limits"} {
+		t.Run(field, func(t *testing.T) {
+			f := newQualityTemplateRenameFixture(t)
+			account := f.addAccount("A-001")
+			template := f.createRule(f.rule(f.name("A-")), 1)
+			plan := f.onlyPlan(account)
+			f.exec(`UPDATE accounts SET extra=jsonb_build_object($2::text,'[]'::jsonb) WHERE id=$1`, account, field)
+			f.rename(account, f.name("unmatched"))
+			before := f.accountSnapshot(account)
+			_, err := f.svc.SyncQualityTemplates(f.ctx)
+			require.ErrorContains(t, err, "decode account "+field)
+			require.Equal(t, []int64{plan.ID}, f.template(template.ID).PlanIDs)
+			require.Equal(t, plan.ID, f.onlyPlan(account).ID)
+			require.JSONEq(t, before, f.accountSnapshot(account))
+			f.exec(`UPDATE accounts SET extra='{}'::jsonb WHERE id=$1`, account)
+			require.Zero(t, f.sync())
+			require.Empty(t, f.accountPlans(account))
+		})
+	}
+}
+
+func TestQualityRuleTemplateRenameTransferRollsBackAndConcurrentRetryIsUnique(t *testing.T) {
+	f := newQualityTemplateRenameFixture(t)
+	account := f.addAccount("A-001")
+	a := f.rule(f.name("A-"))
+	a.PelicanConfig.Quality = &service.QualityPolicy{Action: service.QualityActionRemoveModel, RemoveModels: []string{a.ModelID}, AutoRestore: true}
+	a = f.createRule(a, 1)
+	b := f.createRule(f.rule(f.name("B-")), 0)
+	old, until := f.claim(f.onlyPlan(account).ID)
+	f.finish(old, until, "failed", "models_cooled")
+	f.rename(account, f.name("B-001"))
+	before := f.accountSnapshot(account)
+	state := qualityRestState(t, old.ID)
+	f.exec(fmt.Sprintf(`CREATE FUNCTION test_reject_quality_transfer_state() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+ BEGIN
+ IF NEW.plan_id<>%d AND EXISTS(SELECT 1 FROM scheduled_test_plans WHERE id=NEW.plan_id AND account_id=%d) THEN
+ RAISE EXCEPTION 'test rejects transferred state';
+ END IF;
+ RETURN NEW;
+ END; $$;
+ CREATE TRIGGER test_reject_quality_transfer_state BEFORE INSERT ON account_quality_states
+ FOR EACH ROW EXECUTE FUNCTION test_reject_quality_transfer_state()`, old.ID, account))
+	drop := func() {
+		f.exec(`DROP TRIGGER IF EXISTS test_reject_quality_transfer_state ON account_quality_states;
+ DROP FUNCTION IF EXISTS test_reject_quality_transfer_state()`)
+	}
+	t.Cleanup(drop)
+	_, err := f.svc.SyncQualityTemplates(f.ctx)
+	require.ErrorContains(t, err, "test rejects transferred state")
+	require.Equal(t, []int64{old.ID}, f.template(a.ID).PlanIDs)
+	require.Empty(t, f.template(b.ID).PlanIDs)
+	require.Equal(t, old.ID, f.onlyPlan(account).ID)
+	require.Equal(t, state, qualityRestState(t, old.ID))
+	require.JSONEq(t, before, f.accountSnapshot(account))
+	drop()
+	type syncResult struct {
+		created int
+		err     error
+	}
+	results := make(chan syncResult, 2)
+	for range 2 {
+		go func() {
+			created, err := f.svc.SyncQualityTemplates(f.ctx)
+			results <- syncResult{created, err}
+		}()
+	}
+	first, second := <-results, <-results
+	require.NoError(t, first.err)
+	require.NoError(t, second.err)
+	require.Equal(t, 1, first.created+second.created)
+	next := f.onlyPlan(account)
+	require.NotEqual(t, old.ID, next.ID)
+	require.Empty(t, f.template(a.ID).PlanIDs)
+	require.Equal(t, []int64{next.ID}, f.template(b.ID).PlanIDs)
+	live, err := f.accounts.GetByID(f.ctx, account)
+	require.NoError(t, err)
+	limits, ok := live.Extra["model_rate_limits"].(map[string]any)
+	require.True(t, ok)
+	entry, ok := limits[a.ModelID].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, fmt.Sprintf("quality_rule:%d", next.ID), entry["reason"])
+	require.Zero(t, f.sync())
+	action, err := f.plans.ApplyQualityOutcome(f.ctx, old, until, "passed")
+	require.NoError(t, err)
+	require.Equal(t, "stale_run", action)
+	require.Equal(t, "remove_models", qualityRestState(t, next.ID).Action)
 }
 
 func TestQualityRuleTemplateRenameRejectsStaleAssignment(t *testing.T) {

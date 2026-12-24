@@ -53,6 +53,9 @@ func sameQualityScope[T ~string | ~int64](a, b []T) bool {
 // Pausing/changing schedules and recovery are safe; changing a live model
 // action would leave persistent restrictions without their recovery path.
 func checkQualityIsolationScope(plan *service.ScheduledTestPlan, state *qualityState) error {
+	if state.RecoveryConfig != nil {
+		return nil // The inherited scope is stored independently of the new policy.
+	}
 	q := plan.PelicanConfig
 	if hasQualityCooldownOwnership(state) && (q == nil || q.Quality == nil || q.Quality.Action != service.QualityActionRemoveModel) {
 		return service.QualityScopeConflict("restore this rule's cooled models and concurrency before changing its action")
@@ -125,13 +128,16 @@ func restoreQualityAccountActionForIsolation(ctx context.Context, tx *sql.Tx, pl
 }
 
 func applyQualityIsolation(ctx context.Context, tx *sql.Tx, plan *service.ScheduledTestPlan, status string, state *qualityState) (string, error) {
-	if err := checkQualityIsolationScope(plan, state); err != nil {
-		return "action_conflict", nil
+	transferred := state.RecoveryConfig != nil
+	if !transferred {
+		if err := checkQualityIsolationScope(plan, state); err != nil {
+			return "action_conflict", nil
+		}
+		if plan.QualityModelOutcomes == nil {
+			return "inconclusive", nil
+		}
 	}
 	q := plan.PelicanConfig.Quality
-	if plan.QualityModelOutcomes == nil {
-		return "inconclusive", nil
-	}
 	account := &service.Account{}
 	var credentials, rawExtra []byte
 	if err := tx.QueryRowContext(ctx, `SELECT credentials,COALESCE(extra,'{}'::jsonb) FROM accounts WHERE id=$1`, plan.AccountID).Scan(&credentials, &rawExtra); err != nil {
@@ -149,7 +155,10 @@ func applyQualityIsolation(ctx context.Context, tx *sql.Tx, plan *service.Schedu
 	if err != nil {
 		return "", err
 	}
-	models := service.QualityModels(plan)
+	models := state.IsolationModels
+	if !transferred {
+		models = service.QualityModels(plan)
+	}
 	if state.Models != nil {
 		currentKeys := map[string]bool{}
 		for _, model := range models {
@@ -161,11 +170,14 @@ func applyQualityIsolation(ctx context.Context, tx *sql.Tx, plan *service.Schedu
 			}
 		}
 	}
-	decisions := qualityModelDecisions(account, models, plan.QualityModelOutcomes)
-	allFailed, anyPassed := len(decisions) > 0, false
-	for _, decision := range decisions {
-		allFailed = allFailed && decision.outcome == "failed"
-		anyPassed = anyPassed || decision.outcome == "passed"
+	allFailed, anyPassed := false, transferred
+	if !transferred {
+		decisions := qualityModelDecisions(account, models, plan.QualityModelOutcomes)
+		allFailed = len(decisions) > 0
+		for _, decision := range decisions {
+			allFailed = allFailed && decision.outcome == "failed"
+			anyPassed = anyPassed || decision.outcome == "passed"
+		}
 	}
 	if q.AutoRestore && anyPassed && status != "active" {
 		state.RestoreDiagnostic = qualityRestoreConflict("account_not_active")
@@ -175,7 +187,14 @@ func applyQualityIsolation(ctx context.Context, tx *sql.Tx, plan *service.Schedu
 		state.Models = &qualityState{}
 	}
 	state.Models.PersistentModels = true
-	modelActions, action, err := transitionQualityModelRound(account, state.Models, plan.ID, models, plan.QualityModelOutcomes, time.Time{}, q.AutoRestore, time.Now(), true)
+	var modelActions map[string]string
+	var action string
+	if transferred {
+		// B proved recovery; the affected resources are still A's targets.
+		action, err = transitionQualityModels(account, state.Models, plan.ID, models, time.Time{}, "passed", true, time.Now())
+	} else {
+		modelActions, action, err = transitionQualityModelRound(account, state.Models, plan.ID, models, plan.QualityModelOutcomes, time.Time{}, q.AutoRestore, time.Now(), true)
+	}
 	if err != nil {
 		return "", err
 	}

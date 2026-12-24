@@ -140,7 +140,7 @@ func completeQualityOAuth401RoundTx(ctx context.Context, tx *sql.Tx, plan *servi
 	if failures < cfg.Quality.OAuth401MaxRounds {
 		return false, nil
 	}
-	if err = deleteScheduledTestPlanTx(ctx, tx, plan.ID, false); err != nil {
+	if err = deleteScheduledTestPlanTx(ctx, tx, plan.ID); err != nil {
 		if infraerrors.Reason(err) == service.QualityScopeConflictReason {
 			// Preserve the threshold and the rule for operator reconciliation.
 			// No restoration, ownership bypass or replay of this round occurs.
