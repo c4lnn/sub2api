@@ -33,7 +33,8 @@ func TestFreeUltrafastCustomerCost(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &openAIRecordUsageLogRepoStub{inserted: true}
 			personal := 0.55
-			svc := newOpenAIRecordUsageServiceForTest(repo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, &openAIUserGroupRateRepoStub{rate: &personal})
+			userRepo := &openAIRecordUsageUserRepoStub{}
+			svc := newOpenAIRecordUsageServiceForTest(repo, userRepo, &openAIRecordUsageSubRepoStub{}, &openAIUserGroupRateRepoStub{rate: &personal})
 			svc.resolver = NewModelPricingResolver(nil, svc.billingService)
 			platform := tc.groupPlatform
 			if platform == "" {
@@ -45,7 +46,8 @@ func TestFreeUltrafastCustomerCost(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(fmt.Sprintf(`{"FreeOpenAIUltrafast":%t}`, tc.freeUltra)), group))
 			account := &Account{ID: 3020, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Extra: map[string]any{OpenAIResponseTierBillingEnabledKey: tc.responseBilling}}
 			err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
-				Result: &OpenAIForwardResult{RequestID: "synthetic-ultra-" + tc.name, Model: "gpt-5.4", ServiceTier: &tc.requested, UpstreamResponseServiceTier: tc.observed, Usage: OpenAIUsage{InputTokens: 71, OutputTokens: 19}, Duration: time.Second},
+				Result: &OpenAIForwardResult{RequestID: "synthetic-ultra-" + tc.name, Model: "gpt-5.4", ServiceTier: &tc.requested, UpstreamResponseServiceTier: tc.observed, Usage: OpenAIUsage{InputTokens: 71, OutputTokens: 19}, Duration: time.Second,
+					serviceTierEvidence: openAIServiceTierEvidence{outbound: &tc.requested, response: tc.observed, captured: true}},
 				APIKey: &APIKey{ID: 1020, GroupID: &group.ID, Group: group}, User: &User{ID: 2020}, Account: account})
 			require.NoError(t, err)
 			log := repo.lastLog
@@ -54,6 +56,9 @@ func TestFreeUltrafastCustomerCost(t *testing.T) {
 			require.InDelta(t, standard*tc.upstreamFactor, log.TotalCost, 1e-12)
 			require.Equal(t, QuantizeUsageBillingAmount(standard*tc.customerFactor*personal), log.ActualCost)
 			require.Equal(t, tc.billingTier, *log.ServiceTier)
+			require.Equal(t, tc.requested, optionalStringValue(log.OutboundServiceTier))
+			require.Equal(t, tc.observed, optionalStringValue(log.UpstreamResponseServiceTier))
+			require.Equal(t, log.ActualCost, userRepo.lastAmount)
 			require.False(t, group.ForceOpenAIFast, "customer discount must not force an upstream tier")
 			var saved struct{ CustomerCostDetails json.RawMessage }
 			encoded, err := json.Marshal(log)

@@ -75,7 +75,7 @@ func qualityQuotaWindowObservation(extra map[string]any, window string, now time
 	return out
 }
 
-func (s *ScheduledTestRunnerService) qualityTemplateQuotaAvailable(ctx context.Context, plan *ScheduledTestPlan) (bool, error) {
+func (s *ScheduledTestRunnerService) qualityTemplateQuotaAvailable(ctx context.Context, plan *ScheduledTestPlan, account *Account) (bool, error) {
 	// Explicit runs and upstream-error protection retain their existing semantics.
 	if plan.PelicanConfig == nil || plan.PelicanConfig.Quality == nil || plan.ManualQualityRun || plan.TriggerSource != "" || s.scheduledSvc == nil || s.scheduledSvc.templateRepo == nil {
 		return true, nil
@@ -87,12 +87,14 @@ func (s *ScheduledTestRunnerService) qualityTemplateQuotaAvailable(ctx context.C
 	if len(template.AccountFilter.Statuses) != 1 || template.AccountFilter.Statuses[0] != StatusActive {
 		return true, nil
 	}
-	if s.accountTestSvc == nil || s.accountTestSvc.accountRepo == nil {
-		return false, fmt.Errorf("quality template account lookup unavailable")
-	}
-	account, err := s.accountTestSvc.accountRepo.GetByID(ctx, plan.AccountID)
-	if err != nil {
-		return false, err
+	if account == nil {
+		if s.accountTestSvc == nil || s.accountTestSvc.accountRepo == nil {
+			return false, fmt.Errorf("quality template account lookup unavailable")
+		}
+		account, err = s.accountTestSvc.accountRepo.GetByID(ctx, plan.AccountID)
+		if err != nil {
+			return false, err
+		}
 	}
 	return account != nil && QualityTemplateQuotaAvailable(template.AccountFilter, account, time.Now()), nil
 }

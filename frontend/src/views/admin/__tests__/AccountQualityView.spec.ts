@@ -162,6 +162,76 @@ describe('quality operations', () => {
     wrapper.unmount()
   })
 
+  it('validates overload retest rest for the disable scheduling action', async () => {
+    const plan = rules()[0]
+    vi.mocked(listQualityPlans).mockResolvedValue([plan])
+    const wrapper = mountView(); await flushPromises()
+    await wrapper.get('[data-plan-id="1"] [data-testid="quality-rule-edit"]').trigger('click'); await flushPromises()
+    expect(wrapper.find('#quality-overload-retest').exists()).toBe(false)
+    await wrapper.get('[data-testid="quality-action-disable-scheduling"]').setValue(true)
+    const field = wrapper.get<HTMLInputElement>('#quality-overload-retest')
+    expect(field.element.value).toBe('10')
+    const label = wrapper.get('label[for="quality-overload-retest"]').text()
+    expect(label).toBe('qualityOps.overloadRetest')
+    for (const invalid of ['-1', '1.5', '10081', '']) {
+      await field.setValue(invalid)
+      expect(field.attributes('aria-invalid')).toBe('true')
+      expect(wrapper.get('#quality-overload-retest-help [role="alert"]').text()).toBe('qualityOps.invalidOverloadRetest')
+      await wrapper.get('#quality-rule-form').trigger('submit'); await flushPromises()
+      expect(scheduledTests.update).not.toHaveBeenCalled()
+    }
+    await wrapper.get('[data-testid="quality-action-remove-groups"]').setValue(true)
+    expect(wrapper.find('#quality-overload-retest').exists()).toBe(false)
+    await wrapper.get('#quality-rule-form').trigger('submit'); await flushPromises()
+    expect(vi.mocked(scheduledTests.update).mock.calls[0][1].pelican_config!.quality).not.toHaveProperty('overload_retest_minutes')
+    wrapper.unmount()
+  })
+
+  it('preserves explicit zero overload rest when saving, editing, copying and applying templates', async () => {
+    const plan = rules()[0], group = groupRule()
+    plan.pelican_config = groupRule().pelican_config
+    const intervals = { retest_rest_minutes: 2880, overload_retest_minutes: 0 }
+    Object.assign(group.pelican_config.quality!, intervals)
+    vi.mocked(listQualityPlans).mockResolvedValue([plan])
+    vi.mocked(listQualityTemplates).mockResolvedValue([group])
+    const wrapper = mountView(); await flushPromises()
+    await wrapper.get('[data-plan-id="1"] [data-testid="quality-rule-edit"]').trigger('click'); await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('#quality-overload-retest').element.value).toBe('10')
+    await wrapper.get('#quality-retest-rest').setValue('2880')
+    await wrapper.get('#quality-overload-retest').setValue('0')
+    await wrapper.get('#quality-rule-form').trigger('submit'); await flushPromises()
+    const config = vi.mocked(scheduledTests.update).mock.calls[0][1].pelican_config!
+    expect(config.quality).toMatchObject(intervals)
+    wrapper.unmount()
+    vi.mocked(listQualityPlans).mockResolvedValue([{ ...plan, pelican_config: config }])
+    for (const button of ['quality-rule-edit', 'quality-rule-copy', 'quality-template-edit']) {
+      const reopened = mountView(); await flushPromises()
+      await reopened.get(`[data-testid="${button}"]`).trigger('click'); await flushPromises()
+      expect(reopened.get<HTMLInputElement>('#quality-retest-rest').element.value).toBe('2880')
+      expect(reopened.get<HTMLInputElement>('#quality-overload-retest').element.value).toBe('0')
+      if (button === 'quality-template-edit') {
+        await reopened.get('#quality-rule-form').trigger('submit'); await flushPromises()
+        expect(vi.mocked(updateQualityTemplate).mock.calls[0][1].pelican_config!.quality).toMatchObject(intervals)
+      }
+      reopened.unmount()
+    }
+  })
+
+  it('opens and saves custom overload settings in a reusable preset', async () => {
+    const saved = preset()
+    Object.assign(saved.pelican_config.quality!, { action: 'disable_scheduling', retest_rest_minutes: 2880, overload_retest_minutes: 24 })
+    vi.mocked(listQualityPresets).mockResolvedValue([saved]); vi.mocked(updateQualityPreset).mockResolvedValue(saved)
+    const wrapper = mountView(); await flushPromises()
+    await wrapper.get('[data-testid="quality-create-rule"]').trigger('click'); await flushPromises()
+    await wrapper.get('[data-testid="quality-preset-select"]').setValue('17')
+    await wrapper.get('[data-testid="quality-edit-preset"]').trigger('click'); await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('#quality-overload-retest').element.value).toBe('24')
+    await wrapper.get('#quality-overload-retest').setValue('17')
+    await wrapper.get('#quality-rule-form').trigger('submit'); await flushPromises()
+    expect(vi.mocked(updateQualityPreset).mock.calls[0][1].pelican_config!.quality).toMatchObject({ retest_rest_minutes: 2880, overload_retest_minutes: 17 })
+    wrapper.unmount()
+  })
+
   it('edits quality rest on group rules and keeps legacy account rules at zero', async () => {
     const plan = rules()[0]
     vi.mocked(listQualityPlans).mockResolvedValue([plan])
@@ -1109,10 +1179,11 @@ describe('quality operations', () => {
     expect(wrapper.find('[data-testid="quality-trigger-5xx"]').exists()).toBe(false)
     await wrapper.get('[data-testid="quality-bulk-field-action"]').setValue(true)
     await wrapper.get('input[value="disable_scheduling"]').setValue(true)
+    await wrapper.get('#quality-overload-retest').setValue('17')
     await wrapper.get('#quality-rule-form').trigger('submit'); await flushPromises()
     for (const [id, trigger] of [[1, true], [2, false]]) {
       expect(scheduledTests.update).toHaveBeenCalledWith(id, expect.objectContaining({
-        pelican_config: expect.objectContaining({ quality: expect.objectContaining({ action: 'disable_scheduling', trigger_on_upstream_5xx: trigger }) }),
+        pelican_config: expect.objectContaining({ quality: expect.objectContaining({ action: 'disable_scheduling', trigger_on_upstream_5xx: trigger, overload_retest_minutes: 17 }) }),
       }))
     }
     wrapper.unmount()
@@ -1746,6 +1817,38 @@ describe('quality operations', () => {
     expect(vi.mocked(scheduledTests.create).mock.calls.map(([request]) => request.account_id)).toEqual([1, 2, 2])
     wrapper.unmount()
   })
+  it('renders an account-level skip without samples and keeps model catalog skips distinct', async () => {
+    const cfg = { ...rules()[0].pelican_config!, question_kind: 'random_reasoning', model_id: 'model-a', model_ids: ['model-a', 'model-b'], parallel_count: 2,
+      quality: { ...rules()[0].pelican_config!.quality!, action: 'remove_models' as const } }
+    const time = '2026-01-01T00:00:00Z'
+    const accountSkip = { id: 12, plan_id: 1, account_id: 1, account_name: 'Error account', status: 'skipped', error_message: 'account_status_error', response_text: '',
+      started_at: time, finished_at: time, created_at: time, latency_ms: 0, passed_count: 0, total_count: 0, skipped_count: 1, result_ids: [12], pelican_config: cfg }
+    const catalogSkip = { ...accountSkip, id: 11, plan_id: 2, account_id: 2, account_name: 'Catalog account', result_ids: [11], error_message: 'model_catalog_unavailable' }
+    vi.mocked(listQualityOperations).mockResolvedValueOnce({ items: [accountSkip, catalogSkip], next_cursor: 0 })
+    vi.mocked(scheduledTests.getResult).mockResolvedValueOnce(accountSkip).mockResolvedValueOnce(catalogSkip)
+    const wrapper = mountView(); await flushPromises()
+    const row = () => wrapper.get('[data-operation-id="12"]')
+    expect(row().text()).toContain('qualityOps.accountErrorSkipped')
+    expect(row().text()).not.toContain('0 / 0')
+    expect(row().find('.action-cell button').exists()).toBe(false)
+    const filter = wrapper.get('select[aria-label="qualityOps.filterRecords"]')
+    await filter.setValue('passed')
+    expect(wrapper.find('[data-operation-id="12"]').exists()).toBe(false)
+    await filter.setValue('failed')
+    expect(wrapper.find('[data-operation-id="12"]').exists()).toBe(false)
+    expect(wrapper.find('[data-operation-id="11"]').exists()).toBe(true)
+    await filter.setValue('all')
+    await row().get('.detail-button').trigger('click'); await flushPromises()
+    expect(wrapper.get('.response-content').text()).toBe('qualityOps.accountErrorSkipped')
+    expect(wrapper.get('[data-testid="quality-result-badge"]').text()).toBe('qualityOps.skipped')
+    expect(wrapper.get('.answer-heading h4').text()).toBe('qualityOps.skipReason')
+    expect(wrapper.find('.round-overview, .detail-policy, .model-summary, .judge-reason, .answer-reference, .result-navigation code').exists()).toBe(false)
+    expect(wrapper.get('.result-navigation').text()).not.toContain('qualityOps.probeNumber')
+    await wrapper.get('.detail-footer button:last-child').trigger('click'); await flushPromises()
+    expect(wrapper.get('[data-testid="quality-result-badge"]').text()).toBe('qualityOps.catalogUnavailable')
+    expect(wrapper.get('.response-content').text()).toBe('qualityOps.catalogSkipHelp')
+    wrapper.unmount()
+  })
   it.each([false, true])('keeps wrong answers separate from missing shared controls (legacy=%s)', async legacy => {
     const batch = { id: 'synthetic-batch', started_at: '2026-01-01T00:00:00Z', start_deadline: '2026-01-01T00:02:00Z', closes_at: '2026-01-01T00:12:00Z', decision: 'no_passing_peer', peer_accounts: 2, peer_passed: 0, peer_failed: 2, peer_inconclusive: 0, comparison_key: 'synthetic', route: 'synthetic', mapped_model: 'test-model' }
     const cfg = { question_kind: 'random_reasoning', model_id: 'test-model', prompt: 'Synthetic question', reasoning_effort: 'medium', parallel_count: 1, random_question: {id: 'synthetic', family: 'paths', version: 'fixture'}, quality: { action: 'disable_scheduling', expected_answer: '42', auto_restore: false, remove_group_ids: [] }, quality_batch: legacy ? undefined : batch }
@@ -1896,6 +1999,24 @@ describe('quality operations', () => {
     expect(summary).toContain('qualityOps.cooldownUnconfirmed')
     expect(summary).not.toContain('qualityOps.cooldownNotRecorded')
     expect(summary).not.toContain('qualityOps.cooldownApplied')
+    wrapper.unmount()
+  })
+
+  it.each(['scheduling_disabled', 'already_quarantined', 'inconclusive'])('shows upstream overload separately from the actual action %s', async action => {
+    const plan = rules()[0]
+    plan.pelican_config = groupRule().pelican_config
+    const result = { id: 8, status: 'failed', error_message: 'state_overload', quality_action: action, pelican_config: plan.pelican_config,
+      plan_id: plan.id, latency_ms: 12, started_at: '', finished_at: '', created_at: '',
+      response_text: '判定：上游过载\n续接 HTTP 200', quality_judgment: { verdict: 'unknown' as const, reason: 'state_overload' } }
+    vi.mocked(listQualityPlans).mockResolvedValue([plan])
+    vi.mocked(scheduledTests.listResults).mockResolvedValue([result])
+    vi.mocked(scheduledTests.getResult).mockResolvedValue(result)
+    const wrapper = mountView(); await flushPromises()
+    await wrapper.get('[data-plan-id="1"] .rule-actions button').trigger('click'); await flushPromises()
+    expect(wrapper.get('.result-navigation button').text()).toContain('qualityOps.probeOverload')
+    expect(wrapper.get('[data-testid="quality-result-badge"]').text()).toBe('qualityOps.probeOverload')
+    expect(wrapper.get('pre').text()).toContain(result.response_text)
+    expect(wrapper.get('.action-explanation').text()).toContain(`qualityOps.actionHelp.${action}`)
     wrapper.unmount()
   })
 

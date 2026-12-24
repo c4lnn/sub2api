@@ -565,6 +565,16 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		ImageSizeBreakdown:       imageSizeBreakdown,
 		NativeCompactionV2:       input.NativeCompactionV2,
 	}
+	if tier := result.serviceTierEvidence; tier.captured {
+		usageLog.OutboundServiceTier = tier.outbound
+		if tier.outbound == nil {
+			omitted := ""
+			usageLog.OutboundServiceTier = &omitted
+		}
+		if tier.response != "" {
+			usageLog.UpstreamResponseServiceTier = &tier.response
+		}
+	}
 	isVideoUsage := isGrokVideoUsageResult(result, billingModels)
 	if isVideoUsage {
 		usageLog.VideoCount = result.VideoCount

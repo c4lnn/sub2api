@@ -752,6 +752,9 @@ type AdminUsageLog struct {
 	UpstreamResponseModel *string `json:"upstream_response_model,omitempty"`
 	// UpstreamModelMismatch is nil when the upstream did not declare a model.
 	UpstreamModelMismatch *bool `json:"upstream_model_mismatch,omitempty"`
+	// These observations are populated only by the management usage list.
+	OutboundServiceTier         *string `json:"outbound_service_tier,omitempty"`
+	UpstreamResponseServiceTier *string `json:"upstream_response_service_tier,omitempty"`
 
 	// ChannelID 渠道 ID
 	ChannelID *int64 `json:"channel_id,omitempty"`

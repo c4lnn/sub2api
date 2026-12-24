@@ -3,6 +3,12 @@ import { DEFAULT_EXCEL_BPS_MODELS } from '@/constants/account'
 import { STATE_PROBE_QUESTION } from './intelligenceTest'
 import { DEFAULT_BPS_RECOVERY_INTERVAL_MINUTES, isValidBPSRecoveryInterval } from './excelBPSRecovery'
 
+export const DEFAULT_OVERLOAD_RETEST_MINUTES = 10
+
+export function validOverloadRetest(minutes: number) {
+  return Number.isInteger(minutes) && minutes >= 0 && minutes <= 10080
+}
+
 export function qualityJudgeConfigured(judge?: QualityJudgeConfig): judge is QualityJudgeConfig {
   if (!judge?.prompt.trim()) return false
   if (judge.kind === 'jev') return !judge.group_id && !judge.model_id
@@ -51,6 +57,7 @@ export function copyQualityRuleConfig(source: PelicanTestConfig): PelicanTestCon
       remove_models: action === 'remove_models' ? [...(policy.remove_models || [])] : undefined,
       recovery_concurrency: action === 'remove_models' ? policy.recovery_concurrency : undefined,
       ...(qualityUsesRetestRest(action) && policy.retest_rest_minutes !== undefined ? { retest_rest_minutes: policy.retest_rest_minutes } : {}),
+      ...(action === 'disable_scheduling' ? { overload_retest_minutes: policy.overload_retest_minutes ?? DEFAULT_OVERLOAD_RETEST_MINUTES } : {}),
       auto_restore: action === 'observe_only' ? false : policy.auto_restore ?? false,
       judge: policy.judge ? { ...(policy.judge.kind ? { kind: policy.judge.kind } : {}), group_id: policy.judge.group_id, model_id: policy.judge.model_id, prompt: policy.judge.prompt } : undefined,
       bps: bps ? {
@@ -121,6 +128,10 @@ export function qualityActionPayload(policy: QualityPolicy): QualityPolicy {
   if (!Number.isInteger(rest) || rest < 0 || rest > 10080) throw new Error('qualityOps.invalidRetestRest')
   if (rest > 0) next.retest_rest_minutes = rest
   else delete next.retest_rest_minutes
+  if (next.action === 'disable_scheduling') {
+    next.overload_retest_minutes ??= DEFAULT_OVERLOAD_RETEST_MINUTES
+    if (!validOverloadRetest(next.overload_retest_minutes)) throw new Error('qualityOps.invalidOverloadRetest')
+  } else delete next.overload_retest_minutes
   if (qualityUsesGroups(next.action) && !next.remove_group_ids.length) throw new Error('qualityOps.selectGroups')
   if (next.action === 'remove_models') {
     next.remove_models = [...(policy.remove_models || [])]
@@ -164,6 +175,7 @@ export function qualityRuleFieldValue(rule: Pick<ScheduledTestPlan, 'model_id' |
       q?.expected_answer, q?.judge?.kind || 'llm', q?.judge?.group_id, q?.judge?.model_id, q?.judge?.prompt]
     case 'restore': return [q?.auto_restore, b?.pass_threshold, b?.hold_on_usage]
     case 'action': return [q?.action, q?.remove_group_ids || [], q?.remove_models || [], q?.recovery_concurrency, q?.retest_rest_minutes ?? 0,
+      q?.action === 'disable_scheduling' ? q.overload_retest_minutes ?? DEFAULT_OVERLOAD_RETEST_MINUTES : undefined,
       b ? [b.failure_threshold, b.usage_percent, b.require_all, b.all_models, b.models || [], b.omit_unsupported_tools,
         b.ignore_encrypted_content, b.web_search === true, b.web_search_auto === true, b.auto_disable_on_403, b.auto_recover_on_403, b.recovery_interval_minutes,
         b.auto_move_on_403, b.target_group_id, b.session_proxy, b.proxy_source, b.cache_creation_as_input] : null]
@@ -233,6 +245,7 @@ export function buildQualityRulePatch(
       action: source.quality.action, remove_group_ids: source.quality.remove_group_ids,
       remove_models: source.quality.remove_models, recovery_concurrency: source.quality.recovery_concurrency,
       retest_rest_minutes: source.quality.retest_rest_minutes,
+      overload_retest_minutes: source.quality.overload_retest_minutes,
       bps: source.quality.bps })
   }
 
@@ -243,6 +256,7 @@ export function buildQualityRulePatch(
     config.quality.auto_restore = false
     delete config.quality.bps
     delete config.quality.retest_rest_minutes
+    delete config.quality.overload_retest_minutes
   }
   // Automatic BPS switching remains a separate native-probe policy.
   if (config.quality.action === 'enable_bps' && config.question_kind !== STATE_PROBE_QUESTION) throw new Error('qualityOps.bpsRequiresProbe')

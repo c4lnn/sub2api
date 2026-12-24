@@ -303,6 +303,7 @@ type UsageLogFilters struct {
 	NativeCompactionV2    *bool
 	BillingType           *int8
 	BillingMode           string
+	OutboundServiceTier   string // Admin list only: empty is all, uncaptured is NULL, otherwise a normalized tier.
 	UpstreamModelMismatch *bool
 	StartTime             *time.Time
 	EndTime               *time.Time

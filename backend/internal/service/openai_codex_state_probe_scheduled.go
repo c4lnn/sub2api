@@ -16,6 +16,7 @@ const OpenAICodexStateProbeQuestionKind = "state_probe"
 // 无法判断带上失败分类，只作展示、不算降智证据。
 const (
 	openAICodexStateDegradedError         = "state_degraded"
+	openAICodexStateOverloadError         = "state_overload"
 	openAICodexStateInconclusiveErrPrefix = "state_probe_inconclusive"
 )
 
@@ -24,7 +25,7 @@ func isOpenAICodexStateProbePlan(cfg *PelicanTestConfig) bool {
 }
 
 // runOpenAICodexStateProbeScheduled 以定时测试结果的形态跑一次门票探针。
-// 满血 = success；降智 = failed + state_degraded；无法判断 = failed + 失败分类（不算降智证据）。
+// 满血记 success，降智和过载分别记 state_degraded 和 state_overload，仅降智判为答错。
 // 质量规则场景下同时写入 QualityJudgment（correct/incorrect/unknown），不经过判题模型。
 func (s *AccountTestService) runOpenAICodexStateProbeScheduled(ctx context.Context, accountID int64, model string, cfg *PelicanTestConfig) (*ScheduledTestResult, error) {
 	started := time.Now()
@@ -51,9 +52,9 @@ func (s *AccountTestService) runOpenAICodexStateProbeScheduled(ctx context.Conte
 	snapshot := *cfg
 	snapshot.ModelID = probe.Model
 	snapshot.QualityHTTPStatus, snapshot.Quality429Streak = 0, 0
-	if cfg.Quality != nil && ctx.Err() == nil && probe.Failure == OpenAICodexStateFailureRateLimited {
+	if cfg.Quality != nil && ctx.Err() == nil && (probe.Failure == OpenAICodexStateFailureRateLimited || probe.Failure == OpenAICodexStateFailureOverload) {
 		snapshot.QualityHTTPStatus = probe.ContinueStatus
-		if snapshot.QualityHTTPStatus == 0 && probe.MintStatus >= 400 {
+		if snapshot.QualityHTTPStatus == 0 {
 			snapshot.QualityHTTPStatus = probe.MintStatus
 		}
 	}
@@ -71,7 +72,11 @@ func (s *AccountTestService) runOpenAICodexStateProbeScheduled(ctx context.Conte
 	case OpenAICodexStateDegraded:
 		result.ErrorMessage = openAICodexStateDegradedError
 	default:
-		result.ErrorMessage = openAICodexStateInconclusiveErrPrefix + ": " + probe.Failure
+		if probe.Failure == OpenAICodexStateFailureOverload {
+			result.ErrorMessage = openAICodexStateOverloadError
+		} else {
+			result.ErrorMessage = openAICodexStateInconclusiveErrPrefix + ": " + probe.Failure
+		}
 	}
 	if cfg.Quality != nil {
 		result.QualityJudgment = &QualityJudgment{Verdict: openAICodexStateQualityVerdict(probe.Verdict), Reason: probe.Reason, AccountID: accountID}
@@ -98,6 +103,9 @@ func openAICodexStateScheduledSummary(r *OpenAICodexStateProbeResult) string {
 		OpenAICodexStateDegraded:     "降智",
 		OpenAICodexStateInconclusive: "无法判断",
 	}[r.Verdict]
+	if r.Failure == OpenAICodexStateFailureOverload {
+		verdictLabel = "上游过载"
+	}
 	fmt.Fprintf(&b, "判定：%s\n%s\n", verdictLabel, r.Reason)
 	if r.Failure != "" {
 		fmt.Fprintf(&b, "失败分类：%s\n", r.Failure)

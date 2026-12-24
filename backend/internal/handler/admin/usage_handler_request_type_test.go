@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -44,6 +45,59 @@ func newAdminUsageRequestTypeTestRouter(repo *adminUsageRepoCapture) *gin.Engine
 	router.GET("/admin/usage", handler.List)
 	router.GET("/admin/usage/stats", handler.Stats)
 	return router
+}
+
+func TestAdminUsageOutboundServiceTierFilter(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		raw     string
+		want    string
+		invalid bool
+	}{
+		{name: "omitted"},
+		{name: "empty"},
+		{name: "whitespace", raw: " \t "},
+		{name: "default alias", raw: " DeFaUlT ", want: "standard"},
+		{name: "standard", raw: "Standard", want: "standard"},
+		{name: "fast alias", raw: " FAST ", want: "priority"},
+		{name: "priority", raw: "Priority", want: "priority"},
+		{name: "flex", raw: "Flex", want: "flex"},
+		{name: "ultrafast", raw: "Ultrafast", want: "ultrafast"},
+		{name: "auto", raw: " Auto ", want: "auto"},
+		{name: "scale", raw: "Scale", want: "scale"},
+		{name: "uncaptured", raw: " UNCAPTURED ", want: "uncaptured"},
+		{name: "invalid", raw: "invented", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &adminUsageRepoCapture{}
+			router := newAdminUsageRequestTypeTestRouter(repo)
+			query := url.Values{"group_id": {"7"}, "exact_total": {"true"}}
+			if tc.name != "omitted" {
+				query.Set("outbound_service_tier", tc.raw)
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/usage?"+query.Encode(), nil))
+			if tc.invalid {
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+				require.Zero(t, repo.listParams.Page, "invalid tiers must not trigger a list query")
+				return
+			}
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Equal(t, tc.want, repo.listFilters.OutboundServiceTier)
+			require.Equal(t, int64(7), repo.listFilters.GroupID)
+			require.True(t, repo.listFilters.ExactTotal)
+		})
+	}
+
+	t.Run("stats ignores tier", func(t *testing.T) {
+		repo := &adminUsageRepoCapture{}
+		router := newAdminUsageRequestTypeTestRouter(repo)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/usage/stats?outbound_service_tier=priority&group_id=7", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Empty(t, repo.statsFilters.OutboundServiceTier)
+		require.Equal(t, int64(7), repo.statsFilters.GroupID)
+	})
 }
 
 func TestAdminUsageListRequestTypePriority(t *testing.T) {

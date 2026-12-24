@@ -16,11 +16,12 @@ export function formatUsageServiceTier(serviceTier?: string | null): string {
 export function getUsageServiceTierLabel(
   serviceTier: string | null | undefined,
   translate: (key: string) => string,
+  unknownLabel?: string,
 ): string {
   const tier = formatUsageServiceTier(serviceTier)
   if (tier === 'priority') return translate('usage.serviceTierPriority')
   if (tier === 'ultrafast') return translate('usage.serviceTierUltrafast')
   if (tier === 'flex') return translate('usage.serviceTierFlex')
   if (tier === 'standard') return translate('usage.serviceTierStandard')
-  return tier
+  return unknownLabel ?? tier
 }

@@ -80,6 +80,15 @@ func (r *scheduledTestPlanRepository) applyImmediateQuality5xx(ctx context.Conte
 			return false, err
 		}
 	}
+	if state.RecoveryConfig != nil {
+		// Fence in-flight evidence without lowering concurrency again or
+		// replacing the inherited hold and its already scheduled retest.
+		state.Quality5xxEpisode++
+		if err := qualityUpsertState(ctx, tx, plan.ID, state); err != nil {
+			return false, err
+		}
+		return false, tx.Commit()
+	}
 	if state.Action != "" && state.Action != service.QualityActionRemoveModel {
 		return false, nil
 	}

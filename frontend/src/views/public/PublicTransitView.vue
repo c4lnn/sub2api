@@ -253,14 +253,19 @@
             </div>
           </div>
           <div class="p-4">
-            <div class="public-monitor-grid">
-              <MonitorCardGrid
-                :items="publicMonitorViews"
+            <EmptyState
+              v-if="publicMonitorViews.length === 0"
+              :title="t('channelStatus.empty.title')"
+              :description="t('channelStatus.empty.description')"
+            />
+            <div v-else class="public-monitor-grid grid gap-5">
+              <MonitorCard
+                v-for="item in publicMonitorViews"
+                :key="item.id"
+                :item="item"
                 :window="monitorWindow"
-                :countdown-seconds="null"
-                :loading="false"
-                :detail-cache="publicMonitorDetailCache"
-                @card-click="openMonitorDetail"
+                :availability-value="monitorAvailability(item)"
+                @click="openMonitorDetail(item.id)"
               />
             </div>
           </div>
@@ -343,12 +348,13 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import Skeleton from '@/components/common/Skeleton.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import EmptyState from '@/components/common/EmptyState.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
-import MonitorCardGrid from '@/components/user/monitor/MonitorCardGrid.vue'
+import MonitorCard from '@/components/user/monitor/MonitorCard.vue'
 import PublicPassiveMonitorPanel from '@/features/channel-monitor-v2/PublicPassiveMonitorPanel.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { useChannelMonitorFormat } from '@/composables/useChannelMonitorFormat'
-import type { MonitorStatus, Provider, UserMonitorDetail, UserMonitorView } from '@/api/channelMonitor'
+import type { MonitorStatus, Provider, UserMonitorDetail, UserMonitorSnapshot } from '@/api/channelMonitor'
 import {
   getPublicTransitSnapshotAuto,
   type PublicTransitCacheUsageWindow,
@@ -381,6 +387,8 @@ type PassiveRange = '90m' | '24h' | '7d' | '30d'
 const passiveRange = ref<PassiveRange>('24h')
 const showMonitorDetail = ref(false)
 const selectedMonitorId = ref<number | null>(null)
+type PublicMonitorCard = UserMonitorSnapshot & { id: number }
+type PublicMonitorDetail = Pick<UserMonitorDetail, 'name' | 'models'>
 
 const snapshotUrl = computed(() => snapshot.value?.endpoints.snapshot_url || `${window.location.origin}/api/public/transit/snapshot`)
 const passiveMonitoring = computed(() => passiveSnapshot.value?.passive_monitoring || null)
@@ -429,15 +437,14 @@ const filteredGroups = computed(() => {
   })
 })
 
-const publicMonitorViews = computed<UserMonitorView[]>(() => {
-  return (snapshot.value?.monitoring || []).map((item, index) => publicMonitorToUserView(item, index + 1))
+const publicMonitorViews = computed(() => {
+  return (snapshot.value?.monitoring || []).map((item, index) => publicMonitorToCard(item, index + 1))
 })
 
-const publicMonitorDetailCache = computed<Record<number, UserMonitorDetail>>(() => {
-  const out: Record<number, UserMonitorDetail> = {}
+const publicMonitorDetailCache = computed(() => {
+  const out: Record<number, PublicMonitorDetail> = {}
   for (const [index, item] of (snapshot.value?.monitoring || []).entries()) {
-    const id = index + 1
-    out[id] = publicMonitorToUserDetail(item, id)
+    out[index + 1] = publicMonitorToDetail(item)
   }
   return out
 })
@@ -689,12 +696,11 @@ function monitorSummaryForGroup(group: PublicTransitGroup) {
   }
 }
 
-function publicMonitorToUserView(item: PublicTransitMonitor, id: number): UserMonitorView {
+function publicMonitorToCard(item: PublicTransitMonitor, id: number): PublicMonitorCard {
   return {
     id,
     name: item.name,
     provider: normalizeProvider(item.provider),
-    group_name: item.group_name || '',
     primary_model: item.primary_model,
     primary_status: normalizeStatus(item.primary_status),
     primary_latency_ms: item.latest_latency_ms ?? null,
@@ -714,7 +720,7 @@ function publicMonitorToUserView(item: PublicTransitMonitor, id: number): UserMo
   }
 }
 
-function publicMonitorToUserDetail(item: PublicTransitMonitor, id: number): UserMonitorDetail {
+function publicMonitorToDetail(item: PublicTransitMonitor): PublicMonitorDetail {
   const models = item.models?.length
     ? item.models
     : [{
@@ -727,10 +733,7 @@ function publicMonitorToUserDetail(item: PublicTransitMonitor, id: number): User
         avg_latency_7d_ms: item.avg_latency_7d_ms,
       }]
   return {
-    id,
     name: item.name,
-    provider: normalizeProvider(item.provider),
-    group_name: item.group_name || '',
     models: models.map((m) => ({
       model: m.model,
       latest_status: normalizeStatus(m.latest_status),
@@ -743,8 +746,15 @@ function publicMonitorToUserDetail(item: PublicTransitMonitor, id: number): User
   }
 }
 
-function openMonitorDetail(item: UserMonitorView) {
-  selectedMonitorId.value = item.id
+function monitorAvailability(item: PublicMonitorCard) {
+  const window = monitorWindow.value
+  if (window === '7d') return item.availability_7d
+  const primary = publicMonitorDetailCache.value[item.id]?.models.find((model) => model.model === item.primary_model)
+  return (window === '15d' ? primary?.availability_15d : primary?.availability_30d) ?? null
+}
+
+function openMonitorDetail(id: number) {
+  selectedMonitorId.value = id
   showMonitorDetail.value = true
 }
 
@@ -774,12 +784,12 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.public-monitor-grid :deep(> div > .grid) {
+.public-monitor-grid {
   grid-template-columns: repeat(auto-fit, minmax(320px, 380px));
 }
 
 @media (max-width: 640px) {
-  .public-monitor-grid :deep(> div > .grid) {
+  .public-monitor-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

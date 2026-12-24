@@ -54,7 +54,7 @@ func openAIWSQuotaUsageObserved(raw []byte) bool {
 // A certified refusal may still carry authoritative billable usage. Preserve
 // it as a failed attempt, separate from B and from earlier completed turns.
 // Missing/invalid counts stay unknown; an explicit valid zero pair is observed.
-func openAIWSQuotaRejectionUsageResult(raw []byte, model, upstreamModel string, headers http.Header, started time.Time) *OpenAIForwardResult {
+func openAIWSQuotaRejectionUsageResult(raw []byte, model, upstreamModel string, headers http.Header, started time.Time, outboundTier *string) *OpenAIForwardResult {
 	if !openAIWSQuotaUsageObserved(raw) {
 		return nil
 	}
@@ -78,5 +78,10 @@ func openAIWSQuotaRejectionUsageResult(raw []byte, model, upstreamModel string, 
 		Model: model, UpstreamModel: openAIWSDifferentModel(model, upstreamModel),
 		Stream: true, OpenAIWSMode: true, UpstreamProtocol: "ws",
 		UpstreamTerminalEvent: "response.failed", ResponseHeaders: cloneHeader(headers), Duration: duration,
+		serviceTierEvidence: openAIServiceTierEvidence{
+			outbound: outboundTier,
+			response: validReportedOpenAIServiceTier(firstValidGJSONString(raw, "response.service_tier", "service_tier")),
+			captured: true,
+		},
 	}
 }

@@ -19,9 +19,9 @@ func newTemplatePlanRepo() *templatePlanRepo {
 }
 
 func (r *templatePlanRepo) add(plan *ScheduledTestPlan) (*ScheduledTestPlan, bool) {
-	scope := qualityRuleScope(plan.PelicanConfig)
+	scope := QualityRuleScope(plan.PelicanConfig)
 	for _, existing := range r.plans {
-		if existing.AccountID == plan.AccountID && qualityRuleScope(existing.PelicanConfig) == scope {
+		if existing.AccountID == plan.AccountID && QualityRuleScope(existing.PelicanConfig) == scope {
 			return nil, false
 		}
 	}
@@ -67,6 +67,7 @@ type fakeTemplateRepo struct {
 	accounts  []QualityTemplateAccount
 	links     map[int64]map[int64]int64 // template -> account -> plan (0 once the plan is gone)
 	filters   []QualityRuleAccountFilter
+	reconcile func()
 	nextID    int64
 }
 
@@ -163,6 +164,13 @@ func (r *fakeTemplateRepo) Delete(_ context.Context, id int64) ([]int64, error) 
 	return ids, nil
 }
 
+func (r *fakeTemplateRepo) ReconcileRenamedAccounts(context.Context, []*QualityRuleTemplate, func(context.Context, *QualityRuleTemplate, QualityTemplateAccount) (*ScheduledTestPlan, error)) (int, error) {
+	if r.reconcile != nil {
+		r.reconcile()
+	}
+	return 0, nil
+}
+
 func (r *fakeTemplateRepo) MatchingAccounts(_ context.Context, filter QualityRuleAccountFilter) ([]QualityTemplateAccount, error) {
 	r.filters = append(r.filters, filter)
 	return r.accounts, nil
@@ -248,7 +256,11 @@ func TestQualityTemplateCoversMatchingAndLaterAccounts(t *testing.T) {
 	)
 	svc := newTemplateService(plans, templates)
 
-	template, created, err := svc.CreateQualityTemplate(context.Background(), probeTemplate())
+	input := probeTemplate()
+	minutes := 0
+	input.PelicanConfig.Quality.RetestRestMinutes = 2880
+	input.PelicanConfig.Quality.OverloadRetestMinutes = &minutes
+	template, created, err := svc.CreateQualityTemplate(context.Background(), input)
 	require.NoError(t, err)
 	require.Equal(t, 1, created)
 	require.Equal(t, QualityRuleAccountFilter{Group: "7", Statuses: []string{"active"}}, templates.filters[0])
@@ -275,6 +287,11 @@ func TestQualityTemplateCoversMatchingAndLaterAccounts(t *testing.T) {
 	// Each plan owns its config: editing one never leaks into another.
 	byAccount := plansByAccount(plans)
 	require.NotSame(t, byAccount[1].PelicanConfig, byAccount[5].PelicanConfig)
+	for _, cfg := range []*PelicanTestConfig{template.PelicanConfig, first.PelicanConfig, byAccount[5].PelicanConfig} {
+		require.Equal(t, 2880, cfg.Quality.RetestRestMinutes)
+		require.Equal(t, &minutes, cfg.Quality.OverloadRetestMinutes)
+	}
+	require.NotSame(t, first.PelicanConfig.Quality.OverloadRetestMinutes, byAccount[5].PelicanConfig.Quality.OverloadRetestMinutes)
 
 	// A rule the admin deletes by hand is not recreated.
 	require.NoError(t, svc.DeletePlan(context.Background(), byAccount[5].ID))
@@ -323,6 +340,42 @@ func TestQualityTemplateUpdatePropagatesAndPauseStopsFollowing(t *testing.T) {
 	for _, plan := range plans.plans {
 		require.True(t, plan.Enabled)
 	}
+}
+
+func TestQualityTemplateSyncReassignsReleasedScope(t *testing.T) {
+	ctx := context.Background()
+	plans := newTemplatePlanRepo()
+	account := openAIOAuthAccount(1)
+	templates := newFakeTemplateRepo(plans, account)
+	svc := newTemplateService(plans, templates)
+	a, created, err := svc.CreateQualityTemplate(ctx, probeTemplate())
+	require.NoError(t, err)
+	require.Equal(t, 1, created)
+	oldPlanID := a.PlanIDs[0]
+	a.Enabled = false
+	_, err = svc.UpdateQualityTemplate(ctx, a)
+	require.NoError(t, err)
+
+	replacement := probeTemplate()
+	replacement.CronExpression = "17 4 * * *"
+	b, created, err := svc.CreateQualityTemplate(ctx, replacement)
+	require.NoError(t, err)
+	require.Zero(t, created)
+
+	templates.reconcile = func() {
+		delete(plans.plans, oldPlanID)
+		delete(templates.links[a.ID], account.ID)
+	}
+	created, err = svc.SyncQualityTemplates(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, created)
+	b, err = svc.GetQualityTemplate(ctx, b.ID)
+	require.NoError(t, err)
+	require.Len(t, b.PlanIDs, 1)
+	plan := plansByAccount(plans)[account.ID]
+	require.Equal(t, b.PlanIDs[0], plan.ID)
+	require.NotEqual(t, oldPlanID, plan.ID)
+	require.Equal(t, "17 4 * * *", plan.CronExpression)
 }
 
 func TestQualityTemplateSyncSkipsStaleTemplateVersion(t *testing.T) {

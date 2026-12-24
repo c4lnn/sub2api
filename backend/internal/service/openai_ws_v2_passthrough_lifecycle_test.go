@@ -625,6 +625,53 @@ func requirePassthroughUpstreamWrite(t *testing.T, upstream *stagedPassthroughCo
 	}
 }
 
+func TestPassthroughLifecycle_RecordsServiceTierForEachSentTurn(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstream := newStagedPassthroughConn()
+	svc := newPassthroughLifecycleService(passthroughLifecycleConfig(), upstream)
+	svc.settingService = newOpenAIGatewayServiceWithSettings(t, openAIFastFilterPriorityPolicy()).settingService
+	results := make(chan *OpenAIForwardResult, 2)
+	hooks := &OpenAIWSIngressHooks{AfterTurn: func(_ int, result *OpenAIForwardResult, err error) {
+		if err == nil && result != nil {
+			results <- result
+		}
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	server, _ := startPassthroughLifecycleServer(t, ctx, svc, passthroughLifecycleAccount(), hooks)
+	defer server.Close()
+	client := dialPassthroughLifecycleClientWithPayload(t, server, `{"type":"response.create","model":"gpt-5.1","service_tier":"flex"}`)
+	defer func() { _ = client.CloseNow() }()
+
+	for i, tc := range []struct {
+		id, outbound, terminalTier, reportedTier, billingTier string
+	}{
+		{"resp_1", "flex", `"Provider_Turbo"`, "Provider_Turbo", ""},
+		{"resp_2", "", `"default\n"`, "", "default"},
+	} {
+		if i == 1 {
+			require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1","service_tier":"fast"}`)))
+		}
+		sent := requirePassthroughUpstreamWrite(t, upstream, time.Second)
+		require.Equal(t, tc.outbound != "", gjson.GetBytes(sent, "service_tier").Exists())
+		require.Equal(t, tc.outbound, gjson.GetBytes(sent, "service_tier").String())
+		upstream.Send(`{"type":"response.completed","response":{"id":"` + tc.id + `","service_tier":` + tc.terminalTier + `,"usage":{"input_tokens":4,"output_tokens":2}}}`)
+		frame, err := readPassthroughLifecycleFrame(t, client, time.Second)
+		require.NoError(t, err)
+		require.Equal(t, tc.id, gjson.GetBytes(frame, "response.id").String())
+		select {
+		case result := <-results:
+			require.Equal(t, tc.id, result.RequestID)
+			require.True(t, result.serviceTierEvidence.captured)
+			require.Equal(t, tc.outbound, optionalStringValue(result.serviceTierEvidence.outbound))
+			require.Equal(t, tc.reportedTier, result.serviceTierEvidence.response)
+			require.Equal(t, tc.billingTier, result.UpstreamResponseServiceTier)
+		case <-ctx.Done():
+			t.Fatal("missing turn usage")
+		}
+	}
+}
+
 func TestOpenAIWSPassthroughBareErrorAuthoritativeUsageSettlesOnce(t *testing.T) {
 	for _, completed := range []bool{true, false} {
 		t.Run(fmt.Sprint("completed=", completed), func(t *testing.T) {

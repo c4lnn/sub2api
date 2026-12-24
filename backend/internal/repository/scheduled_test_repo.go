@@ -96,6 +96,12 @@ func (r *scheduledTestPlanRepository) Update(ctx context.Context, plan *service.
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	preserveOverloadRetest := plan.Enabled && plan.PelicanConfig != nil && plan.PelicanConfig.Quality != nil &&
+		plan.PelicanConfig.Quality.Action == "disable_scheduling"
+	var previousNextRunAt, previousLastRunAt *time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT next_run_at,last_run_at FROM scheduled_test_plans WHERE id=$1 FOR UPDATE`, plan.ID).Scan(&previousNextRunAt, &previousLastRunAt); err != nil {
+		return nil, err
+	}
 	updated, err := scanPlan(tx.QueryRowContext(ctx, query, args...))
 	if err != nil {
 		return nil, err
@@ -104,9 +110,24 @@ func (r *scheduledTestPlanRepository) Update(ctx context.Context, plan *service.
 	if err != nil {
 		return nil, err
 	}
+	// Keep the pending retest scheduled by the result transaction, which can
+	// be later than the rest deadline.
+	preserveTransferredRetest := plan.Enabled && state.RecoveryConfig != nil && previousLastRunAt == nil
+	if preserveTransferredRetest || (preserveOverloadRetest && state.RetestReason == "overload" && state.RetestAfter != nil && state.RetestAfter.After(time.Now())) {
+		next := state.RetestAfter
+		if previousNextRunAt != nil && (next == nil || previousNextRunAt.After(*next)) {
+			next = previousNextRunAt
+		}
+		if next != nil && (updated.NextRunAt == nil || !updated.NextRunAt.Equal(*next)) {
+			if _, err = tx.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=$2 WHERE id=$1`, plan.ID, next); err != nil {
+				return nil, err
+			}
+			updated.NextRunAt = next
+		}
+	}
 	// Importing configuration cannot implicitly undo account restrictions or
 	// discard their ownership. Incompatible live isolation still rejects below.
-	if !plan.PreserveQualityState && updated.PelicanConfig != nil && updated.PelicanConfig.Quality != nil &&
+	if !plan.PreserveQualityState && state.RecoveryConfig == nil && updated.PelicanConfig != nil && updated.PelicanConfig.Quality != nil &&
 		updated.PelicanConfig.Quality.Action == service.QualityActionIsolateModels &&
 		(state.Action == "remove_groups" || state.Action == "disable_scheduling") {
 		if err = restoreQualityAccountActionForIsolation(ctx, tx, updated, &state); err != nil {
@@ -116,7 +137,7 @@ func (r *scheduledTestPlanRepository) Update(ctx context.Context, plan *service.
 	if err = checkQualityIsolationScope(updated, &state); err != nil {
 		return nil, err
 	}
-	if hasQualityCooldownOwnership(&state) {
+	if state.RecoveryConfig == nil && hasQualityCooldownOwnership(&state) {
 		account := &service.Account{}
 		var credentials, extra []byte
 		// Use the persisted account ID, never the caller's copy. This follows
@@ -137,7 +158,7 @@ func (r *scheduledTestPlanRepository) Update(ctx context.Context, plan *service.
 	if err = validateQualityGroupReferences(ctx, tx, updated.PelicanConfig); err != nil {
 		return nil, err
 	}
-	if !plan.PreserveQualityState && updated.PelicanConfig != nil && updated.PelicanConfig.Quality != nil && updated.PelicanConfig.Quality.Action == service.QualityActionObserveOnly {
+	if !plan.PreserveQualityState && state.RecoveryConfig == nil && updated.PelicanConfig != nil && updated.PelicanConfig.Quality != nil && updated.PelicanConfig.Quality.Action == service.QualityActionObserveOnly {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM account_quality_states WHERE plan_id=$1`, plan.ID); err != nil {
 			return nil, err
 		}
@@ -167,8 +188,8 @@ func (r *scheduledTestPlanRepository) Delete(ctx context.Context, id int64) erro
 	return tx.Commit()
 }
 
-// The caller holds the plan lock. Manual and automated deletion share exactly
-// the same ownership checks and never restore or modify the account.
+// All callers hold the plan lock. Explicit deletion retains the existing
+// model-isolation and cooldown ownership guards.
 func deleteScheduledTestPlanTx(ctx context.Context, tx *sql.Tx, id int64) error {
 	state, err := readQualityState(ctx, tx, id)
 	if err != nil {
@@ -404,9 +425,12 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
    AND EXISTS (SELECT 1 FROM accounts WHERE accounts.id=account_id AND type='oauth')
    AND ($8::timestamptz IS NULL OR last_run_at IS NULL OR last_run_at < $8 OR pelican_config->'quality'->>'action'='remove_models')))
  AND (running_until IS NULL OR running_until < $2) AND updated_at = $5 AND next_run_at = $6
+ -- Transferred recovery keeps its inherited first retest time, even for 5xx claims.
  AND NOT EXISTS (SELECT 1 FROM account_quality_states rest WHERE rest.plan_id=scheduled_test_plans.id
- AND COALESCE((pelican_config->'quality'->>'retest_rest_minutes')::int,0)>0
+ AND (((rest.state ? 'recovery_config' OR rest.state->>'retest_reason'='overload'
+ OR COALESCE((pelican_config->'quality'->>'retest_rest_minutes')::int,0)>0)
  AND (rest.state->>'retest_after')::timestamptz>$2)
+ OR (rest.state ? 'recovery_config' AND last_run_at IS NULL AND next_run_at>$2)))
  AND EXISTS (SELECT 1 FROM accounts WHERE accounts.id = account_id AND deleted_at IS NULL)
  AND NOT EXISTS (SELECT 1 FROM scheduled_test_plans other WHERE other.account_id = scheduled_test_plans.account_id
  AND other.id <> scheduled_test_plans.id AND other.pelican_config IS NOT NULL AND other.running_until > $2)
@@ -416,15 +440,14 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
 		return false, err
 	}
 	var bpsRecoveryPending bool
+	var probeModel string
+	var episode int64
 	if claimed && plan.PelicanConfig != nil && plan.PelicanConfig.Quality != nil {
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT 1 FROM account_quality_states WHERE plan_id=$1 AND state->>'action'=$2)`,
-			plan.ID, service.QualityActionEnableBPS).Scan(&bpsRecoveryPending); err != nil {
-			return false, err
-		}
-	}
-	if claimed && plan.PelicanConfig != nil && plan.PelicanConfig.Quality != nil && plan.PelicanConfig.Quality.Action == service.QualityActionRemoveModel {
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT (state->>'quality_5xx_episode')::bigint FROM account_quality_states WHERE plan_id=$1),0)`, plan.ID).Scan(&plan.Quality5xxEpisode); err != nil {
+		err = tx.QueryRowContext(ctx, `SELECT COALESCE(state->>'action'=$2,false),
+ CASE WHEN state->>'action'='disable_scheduling' THEN COALESCE(state->>'state_probe_model','') ELSE '' END,
+ COALESCE((state->>'quality_5xx_episode')::bigint,0) FROM account_quality_states WHERE plan_id=$1`,
+			plan.ID, service.QualityActionEnableBPS).Scan(&bpsRecoveryPending, &probeModel, &episode)
+		if err != nil && err != sql.ErrNoRows {
 			return false, err
 		}
 	}
@@ -441,6 +464,8 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
 		// never to an earlier in-memory selection or an input configuration.
 		plan.ManualQualityRun = manualQualityRun
 		plan.ManualQualityRunID = manualQualityRunID
+		plan.StateProbeRetestModel = probeModel
+		plan.Quality5xxEpisode = episode
 	}
 	if claimed && plan.PelicanConfig != nil {
 		config := *plan.PelicanConfig
@@ -456,6 +481,37 @@ func (r *scheduledTestPlanRepository) FinishPelican(ctx context.Context, id int6
  THEN $3::timestamptz+make_interval(secs => (pelican_config->'quality'->'admission'->>'wait_seconds')::int) ELSE next_run_at END
  WHERE id = $1 AND running_until = $2`, id, until, finished)
 	return err
+}
+
+func (r *scheduledTestPlanRepository) FinishErrorAccountSkippedPelican(ctx context.Context, plan *service.ScheduledTestPlan, until time.Time, result *service.ScheduledTestResult) (bool, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// This round did not probe the account. Keep last_run_at so a pending 5xx
+	// signal is not treated as covered. A rule save fences history, but it does
+	// not prevent us from releasing our own lease.
+	var current bool
+	err = tx.QueryRowContext(ctx, `UPDATE scheduled_test_plans SET running_until=NULL
+ WHERE id=$1 AND running_until=$2
+ RETURNING enabled AND updated_at=$3 AND $2 > clock_timestamp()`, plan.ID, until, plan.UpdatedAt).Scan(&current)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if current {
+		if _, err := insertScheduledTestResult(ctx, tx, result); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return current, nil
 }
 
 func (r *scheduledTestPlanRepository) FinishTriggeredQuality(ctx context.Context, plan *service.ScheduledTestPlan, until, finished, next time.Time) error {

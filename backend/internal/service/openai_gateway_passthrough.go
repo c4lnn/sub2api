@@ -399,6 +399,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	imageCount := 0
 	var imageOutputSizes []string
 	for {
+		resetReportedOpenAIServiceTier(c)
 		actualModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
 		if actualModel == "" {
 			actualModel = reqModel
@@ -556,6 +557,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				if (errors.Is(handleErr, errOpenAISSEIdle) || errors.Is(handleErr, errOpenAISSEFirstOutput)) &&
 					result != nil && result.usage != nil &&
 					(result.usage.InputTokens > 0 || result.usage.OutputTokens > 0 || result.imageCount > 0) {
+					serviceTier := extractOpenAIServiceTierFromBody(body)
 					return &OpenAIForwardResult{
 						RequestID: resp.Header.Get("x-request-id"), ResponseID: result.responseID,
 						Usage: *result.usage, Model: reqModel, UpstreamModel: upstreamPassthroughModel,
@@ -565,7 +567,8 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 						UpstreamResponseModel:         observedUpstreamResponseModel(c),
 						UpstreamResponseModelConflict: observedUpstreamResponseModelConflict(c),
 						UpstreamResponseServiceTier:   observedUpstreamResponseServiceTier(c),
-						ServiceTier:                   resolvedOpenAIUpstreamServiceTier(c, extractOpenAIServiceTierFromBody(body)),
+						ServiceTier:                   serviceTier,
+						serviceTierEvidence:           openAIServiceTierEvidenceFromContext(c, serviceTier),
 						ImageSize:                     imageSizeTier, ImageInputSize: imageInputSize,
 						ImageOutputSizes: result.imageOutputSizes, BillingModel: imageBillingModel,
 						streamReadIncomplete: true,
@@ -642,7 +645,8 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		UpstreamResponseModel:         observedUpstreamResponseModel(c),
 		UpstreamResponseModelConflict: observedUpstreamResponseModelConflict(c),
 		UpstreamResponseServiceTier:   observedUpstreamResponseServiceTier(c),
-		ServiceTier:                   resolvedOpenAIUpstreamServiceTier(c, serviceTier),
+		ServiceTier:                   serviceTier,
+		serviceTierEvidence:           openAIServiceTierEvidenceFromContext(c, serviceTier),
 		ReasoningEffort:               reasoningEffort,
 		Stream:                        reqStream,
 		OpenAIWSMode:                  false,

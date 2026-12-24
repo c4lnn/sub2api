@@ -15,7 +15,7 @@
 
 围绕智能运维、团队协作、用户体验、白标分站与多节点运行持续维护，按需同步上游并独立发布生产版本。
 
-[平台](https://tosky.io/) · [使用文档](https://tosky.io/docs/) · [版本下载](https://github.com/ranxi2001/sub2api/releases) · [问题反馈](https://github.com/ranxi2001/sub2api/issues)
+[平台](https://tosky.io/) · [使用文档](https://tosky.io/docs/) · [版本下载](https://github.com/c4lnn/sub2api/releases) · [问题反馈](https://github.com/c4lnn/sub2api/issues)
 
 [维护方向](#本仓库的维护方向) · [快速开始](#快速开始) · [核心功能](#核心功能) · [贡献与协作](#贡献与协作)
 
@@ -31,7 +31,7 @@ Sub2API 是一个 AI API 网关平台，统一管理上游账号、模型接入�
 
 ## 本仓库的维护方向
 
-本仓库是 `ranxi2001/sub2api` 的独立生产 fork，基于 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 按需同步。应用功能和独立发布以 `production` 分支为准，重点维护以下方向：
+本仓库是 `c4lnn/sub2api` 的独立生产 fork，按需同步 [ranxi2001/sub2api](https://github.com/ranxi2001/sub2api) 的 `production` 分支，原始上游为 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api)。功能开发、发布和生产验证以本仓库的 `production` 分支为准。
 
 | 方向 | 持续维护的能力 |
 | --- | --- |
@@ -49,9 +49,11 @@ AI 运维默认只读、生产控制默认关闭；诊断服务、部署开关�
 
 - **DeepSeek 与 Codex**：Responses / Chat Completions 转换、工具历史、上下文压缩与 SSE 输出格式兼容；配置模型映射后可通过 API Key 分组切换接入。[操作教程](https://tosky.io/docs/?doc=deepseek-switch-group)
 - **Mihomo 与账号出口**：订阅、动态代理、节点状态，以及从订阅节点或动态代理单条／批量添加静态代理，为账号配置固定业务出口。[操作说明](docs/mihomo-static-node-proxies.md)
-- **Excel / Basispoints**：模型级 BPS 路由、图片中转、结构化输出、工具历史和传输恢复；托管工具回退及加密任务续接按通道支持范围处理。[BPS 配置](docs/excel-bps.md) · [加密任务恢复](docs/openai-agent-continuation.md)
+- **Excel / Basispoints**：按账号与模型配置进行 BPS 路由，支持内嵌图片 HTTPS 中转、磁盘与并发保护、结构化输出校验、工具历史和传输恢复。不支持的托管工具可按策略回退原生 Codex，或保持 BPS 并省略工具。[BPS 配置](docs/excel-bps.md)
 
-上游更新按提交引入并保留 fork 定制，通过 PR 审查与对应 CI 后合并；不以 upstream tag 覆盖生产历史。安装、镜像和升级使用本仓库的 [Release](https://github.com/ranxi2001/sub2api/releases)，源码合并、正式发布与线上部署分别记录。
+代理任务报 `unsupported_encrypted_agent_message` 或 `encrypted_agent_recovery_*` 时，先保留任务及工具结果，再核对实际通道和恢复条件。[加密任务恢复](docs/openai-agent-continuation.md)
+
+Codex、Responses、工具调用、密文恢复和限流等上游修复按提交引入，核对行为差异并补充对应回归测试，通过 PR 审查与 CI 后合并。安装、镜像和升级使用本仓库的发布资源，线上部署状态需单独验证。[版本下载](https://github.com/c4lnn/sub2api/releases)
 
 ## 社区交流群
 
@@ -72,7 +74,7 @@ AI 运维默认只读、生产控制默认关闭；诊断服务、部署开关�
 </tr>
 </table>
 
-二维码长期有效。需要长期留档、报告问题或讨论具体改动时，请使用 [Issues](https://github.com/ranxi2001/sub2api/issues)。
+二维码长期有效。需要长期留档、报告问题或讨论具体改动时，请使用 [Issues](https://github.com/c4lnn/sub2api/issues)。
 
 ## 快速开始
 
@@ -97,6 +99,7 @@ AI 运维默认只读、生产控制默认关闭；诊断服务、部署开关�
 - **内置支付系统** — EasyPay 易支付、支付宝官方、微信官方与 Stripe，支持用户自助充值（[配置指南](docs/PAYMENT_CN.md)）。
 - **USDT / USDC 支付** — 内置 BEpusdt 引擎，支持钱包管理、故障补扫、多网络充值与订阅购买，保留外接网关和幂等入账（[配置指南](docs/BEPUSDT_PAYMENT.md)）。
 - **外部系统集成** — 支持 iframe 嵌入外部系统，扩展管理后台。
+- **V1 渠道状态分区** — 管理员在「渠道监控 → V1 主动探测」创建独立展示分组，分别保存分组和卡片排序，两级均按排序值升序、ID 升序兜底。用户页只公开正式组中已启用的监控，标题只显示组名，卡片不重复显示分组标签。相邻组按当前列数整组排布，放不下就整组换行，跨多行的大组不与后续组共享末行。原有统计窗口、详情及刷新保留。旧 `group_name` 保留，但不参与归组，新版弹窗不再编辑该字段。首次升级后，旧监控进入「待分组」，手动归组后才公开列表及详情，原有探测继续运行。分组不影响路由、计费或访问权限。[部署与回退说明](deploy/README.md#v1-展示分组升级与管理)
 
 ### OpenAI API Key 的 UltraFast 档位计费
 
@@ -163,7 +166,7 @@ gateway:
 
 欢迎围绕智能运维、团队与分站、UI 与客户体验、负载均衡、错误记录、协议兼容和支付计费提交改进。高质量贡献应尽量保持边界清晰，并在 PR 中说明请求路径、状态变化、兼容性影响和验证证据。
 
-开始前请阅读 [贡献指南](CONTRIBUTING.md)：包含最小复现、日志脱敏、开发环境、验证命令和 PR 流程。[提交 Issue](https://github.com/ranxi2001/sub2api/issues/new/choose) 时可选择 Bug、功能建议、文档或使用问题表单；提交 PR 时按模板填写行为变化和实际验证结果。
+开始前请阅读 [贡献指南](CONTRIBUTING.md)：包含最小复现、日志脱敏、开发环境、验证命令和 PR 流程。[提交 Issue](https://github.com/c4lnn/sub2api/issues/new/choose) 时可选择 Bug、功能建议、文档或使用问题表单；提交 PR 时按模板填写行为变化和实际验证结果。
 
 建议按以下方式提交：
 
@@ -171,9 +174,9 @@ gateway:
 - **调度与账号**：说明候选筛选、粘性状态、并发占用、冷却窗口和故障转移行为，避免改变幂等语义。
 - **后台与配置**：同步前后端类型、默认值、权限边界和迁移兼容性。
 - **运维与部署**：提供离线或 mock 验证，不在 PR 中写入 Token、ticket、代理凭据或生产配置。
-- **验证与审查**：列出实际运行的测试、构建或脚本检查；未运行的检查不要标记为通过。
+- **验证与审查**：列出实际运行的测试、构建或脚本检查；未运行的检查不要标记为通过。生产分支的修复先提交到原 PR 的 head 分支，通过 CI 后再合并。
 
-感谢向本 fork 提交并合入 PR 的贡献者。以下名单截至 **2026-12-24**，按本仓库 **1,143 个已合并 PR** 的作者统计，共 **53 位**；按已合并 PR 数量降序排列，同数时按 GitHub 用户名排序（忽略大小写）。头像提示包含对应数量，后续贡献以 [GitHub 已合并 PR](https://github.com/ranxi2001/sub2api/pulls?q=is%3Apr+is%3Amerged) 为准。
+感谢向 `ranxi2001/sub2api` 提交并合入 PR 的贡献者。以下名单截至 **2026-12-24**，按该仓库 **1,143 个已合并 PR** 的作者统计，共 **53 位**；按已合并 PR 数量降序排列，同数时按 GitHub 用户名排序（忽略大小写）。头像提示包含对应数量，后续贡献以 [上游已合并 PR](https://github.com/ranxi2001/sub2api/pulls?q=is%3Apr+is%3Amerged) 为准。
 
 <p>
   <a href="https://github.com/ranxi2001"><img src="https://avatars.githubusercontent.com/u/77790009?v=4" width="56" height="56" alt="Onefly" title="ranxi2001 · 805 个已合并 PR" /></a>
@@ -231,7 +234,7 @@ gateway:
   <a href="https://github.com/zlr930"><img src="https://avatars.githubusercontent.com/u/161594276?v=4" width="56" height="56" alt="zlr930" title="zlr930 · 1 个已合并 PR" /></a>
 </p>
 
-同时感谢 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 及其[上游贡献者](https://github.com/Wei-Shaw/sub2api/graphs/contributors)。上面的名单仅统计直接向本 fork 提交的已合并 PR，不代表包含上游代码在内的全部贡献。
+同时感谢 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 及其[上游贡献者](https://github.com/Wei-Shaw/sub2api/graphs/contributors)。上面的名单仅统计直接向 `ranxi2001/sub2api` 提交的已合并 PR，不代表包含上游代码在内的全部贡献。
 
 ---
 

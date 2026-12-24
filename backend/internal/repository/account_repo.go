@@ -1644,6 +1644,14 @@ func accountStatusPredicate(status string) dbpredicate.Account {
 	return dbaccount.StatusEQ(status)
 }
 
+func accountNameOrIDPredicate(s *entsql.Selector, search string) *entsql.Predicate {
+	byName := entsql.ContainsFold(s.C(dbaccount.FieldName), search)
+	if id, err := strconv.ParseInt(strings.TrimPrefix(strings.TrimSpace(search), "#"), 10, 64); err == nil && id > 0 {
+		return entsql.Or(entsql.EQ(s.C(dbaccount.FieldID), id), byName)
+	}
+	return byName
+}
+
 func (r *accountRepository) accountListFilteredQuery(platform, accountType, status, search string, groupID int64, privacyMode string) *dbent.AccountQuery {
 	q := r.client.Account.Query()
 
@@ -1657,11 +1665,9 @@ func (r *accountRepository) accountListFilteredQuery(platform, accountType, stat
 		q = q.Where(predicate)
 	}
 	if search != "" {
-		if id, err := strconv.ParseInt(strings.TrimPrefix(strings.TrimSpace(search), "#"), 10, 64); err == nil && id > 0 {
-			q = q.Where(dbaccount.Or(dbaccount.IDEQ(id), dbaccount.NameContainsFold(search)))
-		} else {
-			q = q.Where(dbaccount.NameContainsFold(search))
-		}
+		q = q.Where(func(s *entsql.Selector) {
+			s.Where(accountNameOrIDPredicate(s, search))
+		})
 	}
 	if groupID == service.AccountListGroupUngrouped {
 		q = q.Where(dbaccount.Not(dbaccount.HasAccountGroups()))

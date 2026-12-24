@@ -221,12 +221,22 @@ func EvaluateQualityBatch(run *QualityBatchRun, peers []*QualityBatchRun) string
 		}
 		effective = append(effective, &copy)
 	}
+	run.Plan.QualityRoundIncomplete = qualityRoundHasSkippedSamples(effective)
 	if len(effective) != max(1, len(run.Plan.PelicanConfig.ModelIDs))*run.Plan.PelicanConfig.ParallelCount {
 		run.Plan.QualityModelOutcomes = nil
 		return "inconclusive"
 	}
 	run.Plan.QualityModelOutcomes = qualityPlanModelOutcomes(run.Plan, effective)
 	return qualityRoundOutcome(effective)
+}
+
+func qualityRoundHasSkippedSamples(results []*ScheduledTestResult) bool {
+	for _, result := range results {
+		if result != nil && result.Status == "skipped" {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *QualityBatchRun) FollowingRun(finished time.Time) (time.Time, error) {

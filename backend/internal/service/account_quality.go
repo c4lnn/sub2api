@@ -13,11 +13,17 @@ const QualityActionRemoveModel = "remove_models"
 const QualityActionIsolateModels = "isolate_models"
 const QualityModelIsolationKey = "quality_model_isolation"
 
+// QualityModelManualHoldReason keeps a model restricted without giving any plan ownership.
+const QualityModelManualHoldReason = "quality_manual_hold"
+
 // Quality cooldown deadlines schedule the next check, not permission to route
-// traffic. Recognize existing records too so upgrades do not reopen failed models.
+// traffic. Detached quality holds stay blocked until manually cleared.
 func IsQualityModelCooldown(entry any) bool {
 	value, _ := entry.(map[string]any)
 	reason, _ := value["reason"].(string)
+	if reason == QualityModelManualHoldReason {
+		return true
+	}
 	if !strings.HasPrefix(reason, "quality_rule:") {
 		return false
 	}
@@ -48,7 +54,7 @@ func (q *QualityPolicy) UsesModelResults() bool {
 // QualityPolicy is opt-in. Legacy connectivity/HTML tests never modify membership.
 type QualityPolicy struct {
 	// OAuth401MaxRounds removes only an OAuth quality rule after this many
-	// consecutive authentication-failure rounds. Zero preserves legacy behavior.
+	// consecutive authentication-failure rounds. Zero disables cleanup.
 	OAuth401MaxRounds    int                         `json:"oauth_401_max_rounds,omitempty"`
 	Admission            *OpenAITwoFAAdmissionConfig `json:"admission,omitempty"`
 	TriggerOnUpstream5xx bool                        `json:"trigger_on_upstream_5xx"`
@@ -59,10 +65,11 @@ type QualityPolicy struct {
 	RemoveModels         []string                    `json:"remove_models,omitempty"`
 	// RecoveryConcurrency is the temporary OAuth concurrency cap applied when
 	// this rule quarantines an account. Zero keeps the safe default of five.
-	RecoveryConcurrency int               `json:"recovery_concurrency,omitempty"`
-	RetestRestMinutes   int               `json:"retest_rest_minutes,omitempty"`
-	AutoRestore         bool              `json:"auto_restore"`
-	BPS                 *QualityBPSPolicy `json:"bps,omitempty"`
+	RecoveryConcurrency   int               `json:"recovery_concurrency,omitempty"`
+	RetestRestMinutes     int               `json:"retest_rest_minutes,omitempty"`
+	OverloadRetestMinutes *int              `json:"overload_retest_minutes,omitempty"`
+	AutoRestore           bool              `json:"auto_restore"`
+	BPS                   *QualityBPSPolicy `json:"bps,omitempty"`
 	// MinCorrect and MinReasoningTokens form the strict dual standard used by
 	// the strict quality patrol: a round passes only when at least MinCorrect
 	// samples answered correctly AND the median reported reasoning tokens of
@@ -70,12 +77,10 @@ type QualityPolicy struct {
 	// Both zero preserves the legacy all-or-nothing outcome.
 	MinCorrect         int `json:"min_correct,omitempty"`
 	MinReasoningTokens int `json:"min_reasoning_tokens,omitempty"`
-	// ConfirmRounds is the number of consecutive failed rounds required
-	// before a remove_groups/disable_scheduling action is applied. Single
-	// rounds are noisy (the same account can flip between perfect and failing
-	// scores within minutes), so the strict patrol defaults to 2. Zero or
-	// one preserves the legacy immediate action; inconclusive rounds neither
-	// advance nor reset the streak, a passed round resets it.
+	// ConfirmRounds counts failed rounds before removing groups or disabling
+	// scheduling for degradation. Confirmed overload uses separate handling.
+	// Zero or one applies immediately; inconclusive rounds neither advance
+	// nor reset the streak, and a passed round resets it.
 	ConfirmRounds int `json:"confirm_rounds,omitempty"`
 }
 
@@ -83,6 +88,17 @@ type QualityPolicy struct {
 // before this policy mutates group membership or scheduling.
 func (q *QualityPolicy) UsesFailureConfirmation() bool {
 	return q != nil && q.ConfirmRounds > 1 && (q.Action == "remove_groups" || q.Action == "disable_scheduling")
+}
+
+// OverloadRetestIntervalMinutes also covers stored plans that predate this setting.
+func (q *QualityPolicy) OverloadRetestIntervalMinutes() int {
+	if q == nil || q.Action != "disable_scheduling" {
+		return 0
+	}
+	if q.OverloadRetestMinutes == nil {
+		return 10
+	}
+	return *q.OverloadRetestMinutes
 }
 
 func validateQualityPolicy(plan *ScheduledTestPlan) error {
@@ -98,6 +114,17 @@ func validateQualityPolicy(plan *ScheduledTestPlan) error {
 	}
 	if !q.UsesRetestRest() {
 		q.RetestRestMinutes = 0
+	}
+	if q.Action == "disable_scheduling" {
+		minutes := q.OverloadRetestIntervalMinutes()
+		if minutes < 0 || minutes > 10080 {
+			return fmt.Errorf("overload_retest_minutes must be 0-10080 minutes")
+		}
+		if q.OverloadRetestMinutes == nil {
+			q.OverloadRetestMinutes = &minutes
+		}
+	} else {
+		q.OverloadRetestMinutes = nil
 	}
 	if q.Action == QualityActionOpenAITwoFAAdmission {
 		if q.Admission == nil || !q.Admission.Enabled || q.Admission.Validate() != nil || plan.PelicanConfig.QuestionKind != "candy" || plan.PelicanConfig.ParallelCount != 1 || plan.ModelID != q.Admission.ModelID || plan.PelicanConfig.ReasoningEffort != q.Admission.ReasoningEffort || plan.PelicanConfig.TestChannel == "bps" || q.AutoRestore || plan.AutoRecover || plan.PelicanConfig.Prompt != CandyPrompt || q.MinCorrect != 0 || q.MinReasoningTokens != 0 || q.ConfirmRounds != 0 {
@@ -414,6 +441,10 @@ func (s *ScheduledTestService) ListQualityHistory(ctx context.Context, beforeID 
 	// During those writes (or after a failed write), never label a partial round
 	// as passing simply because its first saved sample passed.
 	for _, item := range items {
+		if item.ErrorMessage == qualitySkipAccountError {
+			item.Status, item.TotalCount = "skipped", 0
+			continue
+		}
 		expected := item.TotalCount
 		if cfg := item.PelicanConfig; cfg != nil && len(cfg.ModelIDs) > 1 {
 			if planned := len(cfg.ModelIDs) * cfg.ParallelCount; planned > expected {

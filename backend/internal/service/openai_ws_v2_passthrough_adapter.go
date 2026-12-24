@@ -1641,6 +1641,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					hooks.TurnStarted(turnNo, turn.StartedAt)
 				}
 				turnRequestModel, turnUpstreamModel := usageMeta.turnModels(turn.RequestModel)
+				serviceTier := usageMeta.serviceTier.Load()
 				turnResult := &OpenAIForwardResult{
 					RequestID: turn.RequestID,
 					Usage: OpenAIUsage{
@@ -1665,7 +1666,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					UpstreamResponseModel:         turn.ResponseModel,
 					UpstreamResponseModelConflict: turn.ResponseModelConflict,
 					UpstreamResponseServiceTier:   normalizeObservedOpenAIServiceTier(turn.ResponseServiceTier),
-					ServiceTier:                   usageMeta.serviceTier.Load(),
+					ServiceTier:                   serviceTier,
+					serviceTierEvidence:           openAIServiceTierEvidence{outbound: serviceTier, response: validReportedOpenAIServiceTier(turn.ResponseServiceTier), captured: true},
 					ReasoningEffort:               usageMeta.reasoningEffort.Load(),
 					RequestedReasoningEffort:      usageMeta.requestedReasoningEffort.Load(),
 					Stream:                        true,
@@ -1761,7 +1763,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 						if accepted := acceptedTurnStartedAt.Load(); accepted != nil {
 							started = *accepted
 						}
-						quotaRejectedResult = openAIWSQuotaRejectionUsageResult(payload, requestModel, upstreamModel, handshakeHeaders, started)
+						quotaRejectedResult = openAIWSQuotaRejectionUsageResult(payload, requestModel, upstreamModel, handshakeHeaders, started, usageMeta.serviceTier.Load())
 						code, typ, message := parseOpenAIWSErrorEventFields(quotaBody)
 						s.persistOpenAIWSRateLimitSignal(ctx, account, handshakeHeaders, quotaBody, code, typ, message, *activePolicyModel.Load())
 						failure := s.newOpenAIWSRateLimitFailoverError(account, handshakeHeaders, payload, message)
@@ -1845,6 +1847,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if unfinishedResult == nil && smartProtocolStrict(ctx) && !pendingUpstreamTurn.Load() && relayResult.UnfinishedTurn != nil {
 		turn := relayResult.UnfinishedTurn
 		requestModel, upstreamModel := usageMeta.turnModels(turn.RequestModel)
+		serviceTier := usageMeta.serviceTier.Load()
 		unfinishedResult = &OpenAIForwardResult{
 			RequestID: turn.RequestID, Usage: OpenAIUsage{
 				InputTokens: turn.Usage.InputTokens, ImageInputTokens: turn.Usage.ImageInputTokens, ImageCacheReadTokens: turn.Usage.ImageCacheReadTokens,
@@ -1858,7 +1861,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			Model: requestModel, UpstreamModel: openAIWSDifferentModel(requestModel, upstreamModel),
 			UpstreamResponseModel: turn.ResponseModel, UpstreamResponseModelConflict: turn.ResponseModelConflict,
 			UpstreamResponseServiceTier: normalizeObservedOpenAIServiceTier(turn.ResponseServiceTier),
-			ServiceTier:                 usageMeta.serviceTier.Load(), ReasoningEffort: usageMeta.reasoningEffort.Load(),
+			ServiceTier:                 serviceTier, ReasoningEffort: usageMeta.reasoningEffort.Load(),
+			serviceTierEvidence:      openAIServiceTierEvidence{outbound: serviceTier, response: validReportedOpenAIServiceTier(turn.ResponseServiceTier), captured: true},
 			RequestedReasoningEffort: usageMeta.requestedReasoningEffort.Load(),
 			Stream:                   true, OpenAIWSMode: true, UpstreamProtocol: "ws", ResponseHeaders: cloneHeader(handshakeHeaders),
 			Duration: turn.Duration, FirstTokenMs: turn.FirstTokenMs, FirstUpstreamEventMs: turn.FirstUpstreamEventMs,

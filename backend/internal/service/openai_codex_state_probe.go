@@ -16,6 +16,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/google/uuid"
+	"github.com/tidwall/gjson"
 )
 
 // OpenAICodexStateVerdict 是门票（state）探针对账号智力档位的结论。
@@ -37,6 +38,7 @@ const (
 	OpenAICodexStateFailureRateLimited      = "rate_limited"
 	OpenAICodexStateFailureModelUnsupported = "model_unsupported"
 	OpenAICodexStateFailureUpstreamError    = "upstream_error"
+	OpenAICodexStateFailureOverload         = "overload"
 	OpenAICodexStateFailureNetworkError     = "network_error"
 	OpenAICodexStateFailureStreamError      = "stream_error"
 	OpenAICodexStateFailureNoTicket         = "no_ticket"
@@ -87,8 +89,9 @@ type openAICodexStateShot struct {
 	cookies []string
 	model   string
 	// streamErr 非空表示 200 但回复流没有完整跑完（上游过载、额度用尽等流内失败）。
-	streamErr error
-	detail    string
+	streamErr  error
+	overloaded bool
+	detail     string
 }
 
 // ProbeOpenAICodexState 用两发极小请求判断账号是否降智：
@@ -289,18 +292,19 @@ func (r *OpenAICodexStateProbeResult) shotUsable(ctx context.Context, step strin
 		return false
 	}
 	switch {
-	case shot.status == http.StatusOK:
-		if shot.streamErr != nil {
-			r.fail(OpenAICodexStateFailureStreamError, step+"返回 200 但回复流没有正常结束（上游过载或额度用尽等），本次无法判断", shot.detail)
-			return false
-		}
-		return true
 	case shot.status == http.StatusUnauthorized || shot.status == http.StatusForbidden:
 		r.fail(OpenAICodexStateFailureAccountError, fmt.Sprintf("%s被上游拒绝（HTTP %d），账号令牌可能失效或被封", step, shot.status), shot.detail)
 	case shot.status == http.StatusTooManyRequests:
 		r.fail(OpenAICodexStateFailureRateLimited, step+"被上游限流（HTTP 429），请稍后再试", shot.detail)
 	case shot.status == http.StatusBadRequest && strings.Contains(strings.ToLower(shot.detail), "not supported"):
 		r.fail(OpenAICodexStateFailureModelUnsupported, "该账号的套餐不支持这个模型（HTTP 400），请换一个模型再测", shot.detail)
+	case shot.overloaded:
+		r.fail(OpenAICodexStateFailureOverload, fmt.Sprintf("%s遇到上游过载（HTTP %d）", step, shot.status), shot.detail)
+	case shot.status == http.StatusOK:
+		if shot.streamErr == nil {
+			return true
+		}
+		r.fail(OpenAICodexStateFailureStreamError, step+"返回 200 但回复流没有正常结束，本次无法判断", shot.detail)
 	default:
 		r.fail(OpenAICodexStateFailureUpstreamError, fmt.Sprintf("%s返回异常状态（HTTP %d）", step, shot.status), shot.detail)
 	}
@@ -432,13 +436,16 @@ func fireOpenAICodexPromptShotRequest(ctx context.Context, headers http.Header, 
 		return out, nil
 	}
 	if out.status != http.StatusOK {
+		out.overloaded = openAICodexStateOverloaded(data, resp.Header.Get("Content-Type"))
 		out.detail = openAICodexStateDetail(data)
 		return out, nil
 	}
 	out.answer = astraCandyStreamAnswer(data)
 	out.model = openAICodexStateStreamModel(data)
 	if out.streamErr = validateCodexProbeResponse(data); out.streamErr != nil {
-		out.detail = openAICodexStateDetail(openAICodexStateStreamErrorPayload(data))
+		payload := openAICodexStateStreamErrorPayload(data)
+		out.overloaded = openAICodexStateOverloaded(payload, "application/json")
+		out.detail = openAICodexStateDetail(payload)
 	}
 	return out, nil
 }
@@ -458,6 +465,37 @@ func openAICodexStateRouteCookies(resp *http.Response) []string {
 		out = append(out, cookie.Name+"="+cookie.Value)
 	}
 	return out
+}
+
+// 仅检查错误字段，避免把输出正文、请求回显或页面内容当作过载证据。
+func openAICodexStateOverloaded(body []byte, contentType string) bool {
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 {
+		return false
+	}
+	if body[0] != '{' {
+		mediaType, _, _ := strings.Cut(contentType, ";")
+		if mediaType != "" && !strings.EqualFold(strings.TrimSpace(mediaType), "text/plain") {
+			return false
+		}
+		return http.DetectContentType(body) == "text/plain; charset=utf-8" &&
+			!bytes.ContainsAny(body, `{}[]<>"`) && strings.Contains(strings.ToLower(string(body)), "overload")
+	}
+	if !gjson.ValidBytes(body) {
+		return false
+	}
+	for _, path := range []string{
+		"error.code", "error.type", "error.message", "error",
+		"code", "type", "message", "detail",
+		"detail.code", "detail.type", "detail.message",
+		"response.error.code", "response.error.type", "response.error.message",
+	} {
+		field := gjson.GetBytes(body, path)
+		if field.Type == gjson.String && strings.Contains(strings.ToLower(field.Str), "overload") {
+			return true
+		}
+	}
+	return false
 }
 
 func openAICodexStateDetail(body []byte) string {

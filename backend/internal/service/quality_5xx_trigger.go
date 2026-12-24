@@ -29,17 +29,53 @@ type quality5xxTrigger struct {
 	queue     qualityqueue.Queue
 }
 
-func (s *quality5xxTrigger) signalIsCurrent(accountID int64, observedAt time.Time) bool {
-	if s == nil || s.queue == nil || accountID <= 0 {
-		return true
+type qualitySignalState uint8
+
+const (
+	qualitySignalCurrent qualitySignalState = iota
+	qualitySignalSuperseded
+	qualitySignalUnavailable
+)
+
+func (s *quality5xxTrigger) signalState(ctx context.Context, plan *ScheduledTestPlan) qualitySignalState {
+	if plan.TriggerSource != quality5xxSource || plan.TriggerObservedAt == nil {
+		return qualitySignalCurrent
 	}
-	score, err := s.queue.Score(context.Background(), accountID)
+	if s == nil || s.queue == nil || plan.AccountID <= 0 {
+		return qualitySignalUnavailable
+	}
+	score, err := s.queue.Score(ctx, plan.AccountID)
 	if err != nil {
-		// Redis loss must fail closed: an old successful probe must not release
-		// quarantine when the fencing signal cannot be read.
-		return false
+		return qualitySignalUnavailable
 	}
-	return !score.After(observedAt)
+	if score.After(*plan.TriggerObservedAt) {
+		return qualitySignalSuperseded
+	}
+	return qualitySignalCurrent
+}
+
+// A newer 5xx fences recovery, but does not invalidate direct evidence for
+// stopping scheduling. A failed queue read cannot authorize either transition.
+func qualityDisposition(cfg *PelicanTestConfig, results []*ScheduledTestResult, signal qualitySignalState) (string, bool) {
+	if signal == qualitySignalUnavailable {
+		return "", false
+	}
+	if isOpenAICodexStateProbePlan(cfg) && cfg.Quality.Action == "disable_scheduling" &&
+		cfg.TestChannel != "bps" && !cfg.BPSRecoveryPending && len(results) == 1 {
+		r := results[0]
+		if r != nil && r.Status == "failed" && r.QualityJudgment != nil {
+			switch {
+			case r.ErrorMessage == openAICodexStateOverloadError && r.QualityJudgment.Verdict == "unknown":
+				return "overload", true
+			case r.ErrorMessage == openAICodexStateDegradedError && r.QualityJudgment.Verdict == "incorrect":
+				return "failed", true
+			}
+		}
+	}
+	if signal != qualitySignalCurrent {
+		return "", false
+	}
+	return qualityRoundOutcome(results), true
 }
 
 func (s *quality5xxTrigger) Observe(ctx context.Context, account *Account, status int) {

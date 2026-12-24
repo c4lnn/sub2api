@@ -56,12 +56,15 @@ type ScheduledTestPlan struct {
 	ManualQualityRunID    string            `json:"-"`
 	QualityBatchEvaluated bool              `json:"-"`
 	QualityBatchModels    map[string]string `json:"-"`
+	// Ordinary reporting ignores skipped samples; transferred recovery cannot.
+	QualityRoundIncomplete bool `json:"-"`
 	// Request-only: importing configuration preserves this target's ownership.
 	PreserveQualityState     bool                      `json:"-"`
 	QualityRestoreDiagnostic *QualityRestoreDiagnostic `json:"-"`
 	QualityModelActions      map[string]string         `json:"-"`
 	QualityModelOutcomes     map[string]string         `json:"-"`
 	Quality5xxEpisode        int64                     `json:"-"`
+	StateProbeRetestModel    string                    `json:"-"`
 	TriggerSource            string                    `json:"-"`
 	TriggerObservedAt        *time.Time                `json:"-"`
 	AccountName              string                    `json:"account_name,omitempty"`
@@ -112,6 +115,7 @@ type ScheduledTestPlanRepository interface {
 	TriggerQuality(context.Context, int64) error
 	ClaimPelican(ctx context.Context, plan *ScheduledTestPlan, now, until, next time.Time) (bool, error)
 	FinishPelican(ctx context.Context, id int64, until, finished time.Time) error
+	FinishErrorAccountSkippedPelican(ctx context.Context, plan *ScheduledTestPlan, until time.Time, result *ScheduledTestResult) (saved bool, err error)
 	Create(ctx context.Context, plan *ScheduledTestPlan) (*ScheduledTestPlan, error)
 	GetByID(ctx context.Context, id int64) (*ScheduledTestPlan, error)
 	ListByAccountID(ctx context.Context, accountID int64) ([]*ScheduledTestPlan, error)

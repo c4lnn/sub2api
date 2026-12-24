@@ -49,6 +49,10 @@ func reusableQualityConfig(source *PelicanTestConfig) (*PelicanTestConfig, error
 		MinCorrect: q.MinCorrect, MinReasoningTokens: q.MinReasoningTokens,
 		ConfirmRounds: q.ConfirmRounds,
 	}
+	if action == "disable_scheduling" {
+		minutes := q.OverloadRetestIntervalMinutes()
+		policy.OverloadRetestMinutes = &minutes
+	}
 	if q.Judge != nil {
 		judge := *q.Judge
 		policy.Judge = &judge

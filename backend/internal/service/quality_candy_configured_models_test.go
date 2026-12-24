@@ -52,7 +52,7 @@ func TestCandyConfiguredModelsCreateEditAndTemplateAcrossAccountTypes(t *testing
 			updated, err := svc.UpdatePlan(ctx, created)
 			require.NoError(t, err)
 			require.Equal(t, []string{"gpt-6-astra", "gpt-6.1-sol"}, updated.PelicanConfig.ModelIDs)
-			supported, unsupported, err := svc.supportedQualityModels(ctx, updated)
+			supported, unsupported, err := svc.supportedQualityModels(ctx, updated, nil)
 			require.NoError(t, err)
 			require.Equal(t, updated.PelicanConfig.ModelIDs, supported)
 			require.Empty(t, unsupported)
@@ -78,7 +78,7 @@ func TestCandyConfiguredModelsRetainDiscoveryForOtherModels(t *testing.T) {
 		return []string{"discovered-model"}, nil
 	}
 	plan := multiModelQualityPlan(t, `["configured-model", "discovered-model", "absent-model"]`)
-	supported, unsupported, err := svc.supportedQualityModels(context.Background(), plan)
+	supported, unsupported, err := svc.supportedQualityModels(context.Background(), plan, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, calls)
 	require.Equal(t, []string{"configured-model", "discovered-model"}, supported)
@@ -87,7 +87,7 @@ func TestCandyConfiguredModelsRetainDiscoveryForOtherModels(t *testing.T) {
 	// An explicit runtime rejection still overrides a configured wildcard.
 	account.Extra = map[string]any{qualityUnsupportedModelKey("configured-model"): "configured-model"}
 	plan.PelicanConfig.ModelIDs = []string{"configured-model"}
-	supported, unsupported, err = svc.supportedQualityModels(context.Background(), plan)
+	supported, unsupported, err = svc.supportedQualityModels(context.Background(), plan, nil)
 	require.NoError(t, err)
 	require.Empty(t, supported)
 	require.Equal(t, []string{"configured-model"}, unsupported)
@@ -117,7 +117,7 @@ func TestCandyConfiguredModelsDoNotOverrideOtherRoutes(t *testing.T) {
 				calls++
 				return []string{"gpt-6-astra"}, nil
 			}
-			supported, unsupported, err := svc.supportedQualityModels(context.Background(), plan)
+			supported, unsupported, err := svc.supportedQualityModels(context.Background(), plan, nil)
 			require.NoError(t, err)
 			require.Equal(t, 1, calls)
 			require.Empty(t, supported)

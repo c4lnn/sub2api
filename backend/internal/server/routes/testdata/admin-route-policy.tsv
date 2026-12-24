@@ -226,6 +226,10 @@ PUT	/api/v1/admin/backups/s3-config	secret	admin	route	false	true	-
 POST	/api/v1/admin/backups/s3-config/test	secret	admin	none	false	true	-
 GET	/api/v1/admin/backups/schedule	secret	admin	none	false	true	-
 PUT	/api/v1/admin/backups/schedule	secret	admin	none	false	true	-
+GET	/api/v1/admin/channel-monitor-display-groups	read	admin	none	false	true	-
+POST	/api/v1/admin/channel-monitor-display-groups	write	admin	none	false	true	-
+DELETE	/api/v1/admin/channel-monitor-display-groups/:id	dangerous	admin	none	false	true	-
+PUT	/api/v1/admin/channel-monitor-display-groups/:id	write	admin	none	false	true	-
 PUT	/api/v1/admin/channel-monitor-mode	write	admin	none	false	true	-
 GET	/api/v1/admin/channel-costs	read	admin	none	false	true	-
 GET	/api/v1/admin/channel-costs/targets	read	admin	none	false	true	-
@@ -261,6 +265,7 @@ POST	/api/v1/admin/channel-monitors	write	admin	none	false	true	-
 DELETE	/api/v1/admin/channel-monitors/:id	dangerous	admin	none	false	true	-
 GET	/api/v1/admin/channel-monitors/:id	read	admin	none	false	true	-
 PUT	/api/v1/admin/channel-monitors/:id	write	admin	none	false	true	-
+PUT	/api/v1/admin/channel-monitors/:id/display	write	admin	none	false	true	-
 POST	/api/v1/admin/channel-monitors/:id/duplicate	write	admin	none	false	true	-
 GET	/api/v1/admin/channel-monitors/:id/history	read	admin	none	false	true	-
 POST	/api/v1/admin/channel-monitors/:id/run	write	admin	none	false	true	-

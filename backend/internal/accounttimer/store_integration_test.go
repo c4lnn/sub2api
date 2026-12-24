@@ -41,6 +41,8 @@ CREATE TABLE account_schedulable_timer_audit (
  actor_id bigint NOT NULL, execute_at timestamptz NOT NULL, timezone text NOT NULL,
  actual_at timestamptz NOT NULL, result text NOT NULL, reason text NOT NULL DEFAULT ''
 );
+CREATE TABLE scheduled_test_plans (id bigint PRIMARY KEY, account_id bigint NOT NULL);
+CREATE TABLE account_quality_states (plan_id bigint PRIMARY KEY, state jsonb NOT NULL);
 CREATE TABLE fixture_outbox(id bigserial PRIMARY KEY, account_id bigint NOT NULL);
 INSERT INTO accounts(id,temp_unschedulable_until,rate_limit_reset_at) VALUES(7,'2030-01-01Z','2030-01-02Z');
 `

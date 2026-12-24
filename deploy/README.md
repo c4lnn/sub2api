@@ -44,7 +44,7 @@ This directory contains files for deploying Sub2API on Linux servers and Apple-s
 | `apple-container.sh` | Native Apple `container` lifecycle script |
 | `APPLE_CONTAINER.md` | Apple `container` deployment and operations guide |
 | `.env.example` | Container environment variables template |
-| `DOCKER.md` | Docker Hub documentation |
+| `DOCKER.md` | GHCR image documentation |
 | `install.sh` | One-click binary installation script |
 | `migrate-reauth-managed.py` | 将旧登录 Worker 迁入随主程序版本自动升级的内置管理器，见 [迁移说明](MANAGED_WORKER.md) |
 | `install-datamanagementd.sh` | datamanagementd 一键安装脚本 |
@@ -84,10 +84,10 @@ Use the automated preparation script for the easiest setup:
 
 ```bash
 # Download and run the preparation script
-curl -sSL https://raw.githubusercontent.com/ranxi2001/sub2api/production/deploy/docker-deploy.sh | bash
+curl -sSL https://raw.githubusercontent.com/c4lnn/sub2api/production/deploy/docker-deploy.sh | bash
 
 # Or download first, then run
-curl -sSL https://raw.githubusercontent.com/ranxi2001/sub2api/production/deploy/docker-deploy.sh -o docker-deploy.sh
+curl -sSL https://raw.githubusercontent.com/c4lnn/sub2api/production/deploy/docker-deploy.sh -o docker-deploy.sh
 chmod +x docker-deploy.sh
 ./docker-deploy.sh
 ```
@@ -120,7 +120,7 @@ If you prefer manual control:
 
 ```bash
 # Clone repository
-git clone --branch production https://github.com/ranxi2001/sub2api.git
+git clone --branch production https://github.com/c4lnn/sub2api.git
 cd sub2api/deploy
 
 # Configure environment
@@ -215,6 +215,63 @@ database recovery period is not treated as a permanent process failure.
 - Migrations are applied in lexicographic order (e.g. `001_...sql`, `002_...sql`).
 - `schema_migrations` tracks applied migrations (filename + checksum).
 - Migrations are forward-only; rollback requires a DB backup restore or a manual compensating SQL script.
+
+## 本 fork 的发行迁移与首次部署
+
+本 fork 的正式版本使用三个递增数字段（例如 `2026.11.17`）；不带 `v` 的应用版本用于附件和镜像，Git tag 为 `v2026.11.17`。首个独立正式版只有在完整 Release 验收后才可作为部署来源：必须同时核对五个平台主程序包及 `checksums.txt`、Linux amd64/arm64 runtime、GHCR amd64/arm64 manifest 与 `latest`。Release 成功不代表生产实例已部署。
+
+后端升级检查、前端回滚候选与 runtime 下载只查询本 fork。首次显式部署新版本之前，运行中的旧二进制仍会沿用自身编译进去的更新源；只修改仓库、`.env` 或 Compose 文件不会切换它。新版本历史回滚列表只显示本仓库较旧的合格正式版，因此首次正式发布后的列表可能为空。恢复旧二进制或镜像不会回滚数据库，也会恢复旧二进制自己的升级源；数据库数据恢复须单独决策，不能把程序回滚当作数据回滚。
+
+### 现有 Docker Compose / Apple Container 实例
+
+现有 `.env` 和持久化数据由操作者管理。不要用新 `.env.example` 覆盖现有 `.env`，也不要删除或重建数据库、Redis 卷/目录。备份数据库及应用配置，检查 Compose 文件中的应用 `image`，只将应用镜像改为已验收的 `ghcr.io/c4lnn/sub2api:2026.11.17`（或明确选择的后续版本）；保留原有端口、凭据、卷和环境变量，再显式拉取并重建应用服务：
+
+```bash
+docker compose -f docker-compose.local.yml pull sub2api
+docker compose -f docker-compose.local.yml up -d sub2api
+```
+
+命名卷配置使用相应的 `docker-compose.yml` 命令。Apple Container 的已有 `.env` 不会被脚本默认覆盖；将 `APPLE_CONTAINER_SUB2API_IMAGE` 手动设为同一已验收镜像，再按 [Apple Container 升级步骤](APPLE_CONTAINER.md#backup-and-upgrade)拉取和重建。核对实际应用版本、更新信息来源、runtime 和回滚列表。安装脚本的 `SUB2API_GITHUB_REPO` 仅是安装脚本显式覆盖项，不是后台升级源配置。
+
+`GATEWAY_DISABLE_ENCRYPTED_AGENT_OWNER_BINDING` 本次保持既有透传且默认 `false`，不启用或改变该策略。只有确实计划切换策略时，才按[加密 agent owner 策略](../docs/encrypted-agent-owner-policy.md)统一共享 Redis 节点配置、停止新请求、排空在途请求和 WebSocket 后重启并重连；不能清 Redis 代替恢复，也不能承诺无条件滚动切换。
+
+首次升级还需按下方[“V1 展示分组升级与管理”](#v1-展示分组升级与管理)完成备份和隔离副本演练，并先停止旧版管理写入。`383_channel_monitor_display_groups.sql` 已存在于此代码基线，本次不修改迁移或监控实现。旧监控升级后进入待分组，须手动移入正式组才会显示在用户页；用户页可能暂时为空，但已启用的待分组监控仍可能探测并计费。旧二进制回退可能重新公开待分组监控；回退不默认删除新表列或修改迁移记录。
+
+仅在新正式发行已完整验证、记录旧 tag 的 commit 且恢复用旧二进制/镜像已另行保存后，先核对目标 remote URL 确实属于 `c4lnn/sub2api`，再删除该远端及本地的 `refs/tags/v2.21.6-yuanxu.1`；不凭 remote 名称猜测仓库，不移动或重建旧 tag，不删除其他 tag。保护规则或权限拒绝时停止该步骤，不绕过保护。删除 tag 会令依赖该 tag 的旧 raw URL 失效；旧 Release、附件和镜像保留，但不能依赖失效的 tag URL 恢复。先保存可用恢复产物，不以旧 tag 作为恢复路径。
+
+### V1 展示分组升级与管理
+
+V1 使用独立的 `channel_monitor_display_groups` 表；`383_channel_monitor_display_groups.sql` 只为原 `channel_monitors` 表增加可空 `display_group_id` 和默认 `0` 的 `sort_order`，以及必要约束和索引。原 ID、旧 `group_name`、凭据密文、启停、账号/模板关联、检测历史和日汇总不回填、不重建。旧标签与新组名称互不联动。
+
+**首次升级后全部旧监控进入管理端待分组，用户页可能为空。** 系统不会按旧标签自动创建正式组。管理员需在「渠道监控 → V1 主动探测」创建展示组，将监控移入正式组后才向用户发布。只有正式组中已启用的监控进入用户列表、详情和全站状态；待分组不公开，但其已启用监控仍按原功能开关、模式及周期探测，可能继续产生原有上游流量或费用。空正式组不显示在用户页。
+
+升级步骤：
+
+1. 备份完整数据库及所需加密配置，保存旧二进制/镜像与配置；在隔离副本演练增量迁移，核对旧列值、记录数、ID、历史与关联。结构锁可能影响业务，不承诺零停机。
+2. 停止旧版管理写入，避免新旧实例同时管理展示；部署新程序，由既有迁移 runner 按文件名及校验和应用迁移，不修改旧 migration 或清理迁移记录。
+3. 在待分组整理旧监控，创建正式组并明确移动发布。配置分组与卡片的数值排序后保存：合法值为 `0..2147483647`，默认 `0`，小值优先，同值按各自 ID 升序；可用 `10、20、30` 留插入空间。移动保留排序，复制继承来源归属/排序/旧标签且副本禁用，不复制历史。
+4. 核对用户列表与直接详情的可见性、全站状态、原有探测与健康检查，重启确认新归属和排序保留；本地合成数据验证不能替代生产环境验收。
+
+程序回退优先保留新增表与列，禁止默认 DROP 新结构或修改迁移记录。实际旧版本的启动兼容性必须在隔离副本验证；旧版不识别新分组、排序和待分组隐藏，**可能重新向用户显示待分组监控**，必要时在回退前暂停用户监控入口。回退期间不继续编辑新分组，重新升级不能自动合并旧标签变化。数据恢复是另一个需要明确授权的操作，会覆盖备份之后的写入，不能与程序回退混为一谈。
+
+#### 管理 API
+
+以下路径均以 `/api/v1` 为前缀，沿用管理员认证、监控功能开关及响应 envelope，不要求站点当前运行模式为 V1。待分组由 `NULL` 归属合成，不是可编辑的正式组，也不控制探测优先级或业务路由。
+
+| 方法与路径 | 语义 |
+|---|---|
+| `GET /admin/channel-monitor-display-groups` | 返回 `{items: [...]}`，正式组按 `sort_order`、ID 升序；不包含待分组实体 |
+| `POST /admin/channel-monitor-display-groups` | `{name, sort_order?}`；名称去首尾空白后非空且最多 100 字符，精确唯一、大小写敏感 |
+| `PUT /admin/channel-monitor-display-groups/:id` | 只更新提供的 `name`、`sort_order` |
+| `DELETE /admin/channel-monitor-display-groups/:id` | 仅删除实际空组；包含禁用或筛选未显示的监控也不可删，不级联删除监控及历史 |
+| `GET /admin/channel-monitors?display_group_id=...` | **查询参数**省略为全量，`0` 为待分组，正整数为正式组；保留搜索、供应商、启停及分页 |
+| `POST /admin/channel-monitors` | 可提供 `display_group_id: 正整数或null`、`sort_order`；未提供归属默认为待分组，新界面明确传入当前组 |
+| `PUT /admin/channel-monitors/:id/display` | 部分更新：省略 `display_group_id` 不改，`null` 移入待分组，正整数移入正式组；请求体的 `0` 无效。`sort_order` 省略不改，空对象无效 |
+
+例如 `PUT /admin/channel-monitors/42/display` 的 `{"display_group_id":null}` 只撤下公开展示，`{"display_group_id":3,"sort_order":20}` 明确移动并设置组内顺序。展示更新不修改凭据、旧标签、启停及业务配置，也不重新调度；普通配置更新不写展示归属或排序。新版表单隐藏旧标签，保存时不提交 `group_name`，原 API 的显式旧标签读写仍保留。
+
+输入错误为 400，未知资源为 404，重名、非空删除或并发外键冲突为 409；失败不会静默将监控移入待分组。用户直接请求待分组、禁用或不存在的监控详情均返回 404。用户页下次成功刷新会移除不可见卡片并关闭其旧详情；不承诺抹除用户已经看过的信息。
+
 
 **Verify `users.allowed_groups` → `user_allowed_groups` backfill**
 
@@ -442,12 +499,12 @@ For production servers using systemd.
 ### One-Line Installation
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/ranxi2001/sub2api/production/deploy/install.sh | sudo bash
+curl -sSL https://raw.githubusercontent.com/c4lnn/sub2api/production/deploy/install.sh | sudo bash
 ```
 
 ### Manual Installation
 
-1. Download the latest release from [GitHub Releases](https://github.com/ranxi2001/sub2api/releases)
+1. Download the latest release from [GitHub Releases](https://github.com/c4lnn/sub2api/releases)
 2. Extract and copy the binary to `/opt/sub2api/`
 3. Copy `sub2api.service` to `/etc/systemd/system/`
 4. Run:

@@ -25,6 +25,8 @@
 | 移出指定组 | `action=remove_groups`, `remove_group_ids` | 保存/读回指定组 | 只影响各目标账号现有成员关系交集 | `action` |
 | 按模型隔离，全部降智才移组 | `action=isolate_models`, `remove_group_ids` | 保存/读回指定组 | 严格现有 ownership/scope guard | `action`，模型范围属 `model` |
 | 关闭账号调度保留分组 | `action=disable_scheduling` | 保留；隐藏移组字段清空 | 保留 | `action` |
+| 降智后复测静置时间 | `quality.retest_rest_minutes` | 分组、调度及模型隔离规则保留，0–10080 分钟 | 保留，0 沿用原周期 | `action`，未勾选保留目标值 |
+| 过载后复测静置时间 | `quality.overload_retest_minutes` | 仅关闭调度时保存，0–10080 分钟 | 保留显式 0（按 Cron 检测），缺省 10 分钟 | `action`，未勾选保留目标值 |
 | 原有模型 cooldown / 恢复并发 | `remove_models`, `recovery_concurrency` | 仅 remove_models 保存有效值 | 不带入别的 action | `action` |
 | 自动恢复 | `auto_restore` | 保留；observe_only 强制 false | 使用各 action 现有语义，不制造 passing | `restore` |
 | 原有 BPS 策略与恢复选项 | `quality.bps.*` | 仅 enable_bps 保留白名单业务字段 | 保留现有探针/BPS 依赖 | `action` 与 `restore` 原有拆分 |

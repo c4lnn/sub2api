@@ -26,8 +26,10 @@ func (r *scheduledTestPlanRepository) TriggerQuality(ctx context.Context, id int
  pelican_config=pelican_config || jsonb_build_object('_manual_quality_run',true,'_manual_quality_run_id',gen_random_uuid()::text)
  WHERE id=$1 AND enabled AND pelican_config->'quality' IS NOT NULL AND (running_until IS NULL OR running_until<NOW())
  AND NOT EXISTS (SELECT 1 FROM account_quality_states rest WHERE rest.plan_id=scheduled_test_plans.id
- AND COALESCE((pelican_config->'quality'->>'retest_rest_minutes')::int,0)>0
- AND (rest.state->>'retest_after')::timestamptz>NOW())`, id)
+ AND (((rest.state ? 'recovery_config' OR rest.state->>'retest_reason'='overload'
+ OR COALESCE((pelican_config->'quality'->>'retest_rest_minutes')::int,0)>0)
+ AND (rest.state->>'retest_after')::timestamptz>NOW())
+ OR (rest.state ? 'recovery_config' AND last_run_at IS NULL AND next_run_at>NOW())))`, id)
 	if err != nil {
 		return err
 	}
@@ -49,7 +51,11 @@ type qualityGroup struct {
 	AllowedModels json.RawMessage `json:"allowed_models"`
 }
 type qualityState struct {
-	RetestAfter *time.Time `json:"retest_after,omitempty"`
+	RetestAfter     *time.Time `json:"retest_after,omitempty"`
+	RetestReason    string     `json:"retest_reason,omitempty"`
+	StateProbeModel string     `json:"state_probe_model,omitempty"`
+	// A renamed account's new rule collects evidence for the original action.
+	RecoveryConfig *service.PelicanTestConfig `json:"recovery_config,omitempty"`
 	// Transaction-local evidence, copied to the result even when restore rolls
 	// back. Never persist diagnostics as ownership or use them as a restore guard.
 	RestoreDiagnostic *service.QualityRestoreDiagnostic `json:"-"`
@@ -65,11 +71,12 @@ type qualityState struct {
 	AccountVersion    time.Time       `json:"account_version"`
 	Removed           []qualityGroup  `json:"removed"`
 	Remaining         json.RawMessage `json:"remaining"`
-	// 以下只用于「降智开 BPS」：连续降智轮数、开启后连续满血轮数，以及开启前 / 开启时 BPS 相关 Extra 的快照。
-	FailureStreak int                        `json:"failure_streak,omitempty"`
-	PassStreak    int                        `json:"pass_streak,omitempty"`
-	BPSPrevious   map[string]json.RawMessage `json:"bps_previous,omitempty"`
-	BPSApplied    map[string]json.RawMessage `json:"bps_applied,omitempty"`
+	// FailureStreak 由多轮失败确认和「降智开 BPS」共用。
+	FailureStreak int `json:"failure_streak,omitempty"`
+	// 以下仅用于「降智开 BPS」的恢复确认和 Extra 快照。
+	PassStreak  int                        `json:"pass_streak,omitempty"`
+	BPSPrevious map[string]json.RawMessage `json:"bps_previous,omitempty"`
+	BPSApplied  map[string]json.RawMessage `json:"bps_applied,omitempty"`
 	// ModelRateLimits stores the pre-existing native cooldown entry for each
 	// model key so a quality rule can restore it without clearing unrelated
 	// cooldowns.
@@ -136,19 +143,27 @@ func applyQualityOutcomeTx(ctx context.Context, tx *sql.Tx, plan *service.Schedu
 			failed = failed || modelOutcome == "failed"
 		}
 	}
-	if !failed || !q.UsesRetestRest() || q.RetestRestMinutes <= 0 {
+	minutes, reason := q.RetestRestMinutes, "degraded"
+	firstOverload := outcome == "overload" && action == "scheduling_disabled"
+	if firstOverload || (outcome == "overload" && action == "already_quarantined") {
+		minutes, reason = q.OverloadRetestIntervalMinutes(), "overload"
+	} else if !failed || !q.UsesRetestRest() || minutes <= 0 {
 		return action, nil
 	}
-	// The plan lock acquired by the action also fences claims on other nodes.
-	// Only an actual owned quarantine starts the rest period. Unknown verdicts,
-	// transport failures and protection applied before a 5xx probe do not.
-	_, err = tx.ExecContext(ctx, `WITH resting AS (
- UPDATE account_quality_states SET state=jsonb_set(state,'{retest_after}',
- to_jsonb(clock_timestamp()+make_interval(mins => $2::int)))
+	if minutes == 0 {
+		_, err = tx.ExecContext(ctx, `UPDATE account_quality_states SET state=state - 'retest_reason' - 'retest_after'
+ WHERE plan_id=$1 AND state->>'retest_reason'='overload'`, plan.ID)
+	} else {
+		// The first overload schedules a probe at its deadline. Subsequent overloads
+		// extend the recorded schedule just like confirmed degradation.
+		_, err = tx.ExecContext(ctx, `WITH resting AS (
+ UPDATE account_quality_states SET state=state || jsonb_build_object(
+ 'retest_reason',$3::text,'retest_after',clock_timestamp()+make_interval(mins => $2::int))
  WHERE plan_id=$1 AND state->>'action' IN ('remove_groups','disable_scheduling','remove_models','isolate_models')
  RETURNING (state->>'retest_after')::timestamptz AS deadline
- ) UPDATE scheduled_test_plans SET next_run_at=GREATEST(next_run_at,resting.deadline)
- FROM resting WHERE id=$1`, plan.ID, q.RetestRestMinutes)
+ ) UPDATE scheduled_test_plans SET next_run_at=CASE WHEN $4 THEN resting.deadline
+ ELSE GREATEST(next_run_at,resting.deadline) END FROM resting WHERE id=$1`, plan.ID, minutes, reason, firstOverload)
+	}
 	if err != nil {
 		*commit = false
 	}
@@ -159,7 +174,7 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 	plan.QualityRestoreDiagnostic = nil
 	var valid bool
 	var err error
-	err = tx.QueryRowContext(ctx, `SELECT enabled AND updated_at=$2 AND running_until=$3 AND running_until>NOW()
+	err = tx.QueryRowContext(ctx, `SELECT enabled AND updated_at=$2 AND running_until IS NOT NULL AND running_until=$3 AND running_until>clock_timestamp()
  FROM scheduled_test_plans WHERE id=$1 FOR UPDATE`, plan.ID, plan.UpdatedAt, until).Scan(&valid)
 	if err == sql.ErrNoRows || (err == nil && !valid) {
 		return "stale_run", nil
@@ -186,6 +201,26 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 		return action, nil
 	}
 
+	q := plan.PelicanConfig.Quality
+	directProbe := plan.PelicanConfig.QuestionKind == service.OpenAICodexStateProbeQuestionKind &&
+		plan.PelicanConfig.TestChannel != "bps" && !plan.PelicanConfig.BPSRecoveryPending
+	if outcome == "overload" && (!directProbe || q.Action != "disable_scheduling") {
+		return "inconclusive", nil
+	}
+	// Manual switching relinquishes ownership under the account lock. Read the
+	// state after taking that lock so a waiting restore sees the manual decision.
+	var version time.Time
+	var schedulable bool
+	var status string
+	if q.Action != service.QualityActionObserveOnly {
+		err = tx.QueryRowContext(ctx, `SELECT updated_at, schedulable, status FROM accounts WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, plan.AccountID).Scan(&version, &schedulable, &status)
+		if err == sql.ErrNoRows {
+			return "account_deleted", nil
+		}
+		if err != nil {
+			return "", err
+		}
+	}
 	var raw []byte
 	err = tx.QueryRowContext(ctx, `SELECT state FROM account_quality_states WHERE plan_id=$1`, plan.ID).Scan(&raw)
 	if err != nil && err != sql.ErrNoRows {
@@ -198,10 +233,16 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 		}
 	}
 
-	if err = checkQualityIsolationScope(plan, &state); err != nil {
-		return "action_conflict", nil
+	if state.RecoveryConfig == nil {
+		if err = checkQualityIsolationScope(plan, &state); err != nil {
+			return "action_conflict", nil
+		}
 	}
 
+	if q.Action == service.QualityActionObserveOnly && state.RecoveryConfig != nil {
+		*commit = true
+		return "observed", nil
+	}
 	if plan.PelicanConfig.Quality.Action == service.QualityActionObserveOnly && state.Action != service.QualityActionIsolateModels {
 		// Relinquish any former action without restoring or changing account
 		// settings; observation leaves BPS lifecycle to independent policies.
@@ -211,18 +252,7 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 		*commit = true
 		return "observed", nil
 	}
-	var version time.Time
-	var schedulable bool
-	var status string
-	err = tx.QueryRowContext(ctx, `SELECT updated_at, schedulable, status FROM accounts WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, plan.AccountID).Scan(&version, &schedulable, &status)
-	if err == sql.ErrNoRows {
-		return "account_deleted", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	// Checked under the same account/plan locks as restoration. A 5xx that
-	// arrives during a probe invalidates that probe even across replicas.
+	// A persisted model-cooldown episode fences even a completed probe.
 	if state.Quality5xxEpisode != plan.Quality5xxEpisode {
 		return "stale_run", nil
 	}
@@ -260,16 +290,28 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 		}
 		plan.QualityRestoreDiagnostic = diagnostic
 	}()
-	q := plan.PelicanConfig.Quality
-	// Changing a rule's action does not discard its previous ownership. While
-	// holding the account lock, keep another rule from taking over that scope
-	// until the previous owner's snapshot has been restored.
-	if state.Action == "" {
+	if state.RecoveryConfig != nil {
+		outcome = transferredQualityEvidence(plan, outcome)
+		action, transferErr := prepareTransferredQualityOutcome(ctx, tx, plan, outcome, status, &state)
+		if transferErr != nil || action != "" {
+			*commit = transferErr == nil && !qualityActionRollsBack(action)
+			return action, transferErr
+		}
+	}
+	if outcome == "overload" && state.Action != "" && state.Action != "disable_scheduling" {
+		return "action_conflict", nil
+	}
+	restoringSchedule := state.Action == "disable_scheduling" && outcome == "passed" && q.AutoRestore
+	if restoringSchedule && state.RecoveryConfig == nil && state.StateProbeModel != "" && (!directProbe || plan.ModelID != state.StateProbeModel) {
+		return "inconclusive", nil
+	}
+	// A different owner in this scope prevents both acquisition and recovery.
+	if state.Action == "" || restoringSchedule {
 		var owned bool
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
  SELECT 1 FROM account_quality_states s JOIN scheduled_test_plans p ON p.id=s.plan_id
  WHERE p.account_id=$1 AND p.id<>$2 AND COALESCE(s.state->>'action','')<>''
- AND (s.state->>'action'='enable_bps')=$3)`, plan.AccountID, plan.ID, q.Action == service.QualityActionEnableBPS).Scan(&owned)
+ AND (s.state->>'action'='enable_bps')=$3)`, plan.AccountID, plan.ID, !restoringSchedule && q.Action == service.QualityActionEnableBPS).Scan(&owned)
 		if err != nil {
 			return "", err
 		}
@@ -290,15 +332,17 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 	}
 	// 已被本规则开过 BPS 的账号即便规则后来改了动作，也由 BPS 分支负责恢复。
 	if state.Action == service.QualityActionRemoveModel || (state.Action == "" && q.Action == service.QualityActionRemoveModel) {
-		if state.RecoveryConcurrency <= 0 {
-			state.RecoveryConcurrency = q.RecoveryConcurrency
+		if state.RecoveryConfig == nil {
+			if state.RecoveryConcurrency <= 0 {
+				state.RecoveryConcurrency = q.RecoveryConcurrency
+			}
+			state.NativeRecovery = q.TriggerOnUpstream5xx
 		}
-		state.NativeRecovery = q.TriggerOnUpstream5xx
 		action, err := applyQualityModelOutcome(ctx, tx, plan, outcome, status, state)
 		if err != nil {
 			return "", err
 		}
-		*commit = true
+		*commit = state.RecoveryConfig == nil || !qualityActionRollsBack(action)
 		return action, nil
 	}
 	if state.Action == service.QualityActionEnableBPS || (state.Action == "" && q.Action == service.QualityActionEnableBPS) {
@@ -306,12 +350,11 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 		if err != nil {
 			return "", err
 		}
-		*commit = true
+		*commit = state.RecoveryConfig == nil || !qualityActionRollsBack(action)
 		return action, nil
 	}
 	if state.Action == "" && state.FailureStreak > 0 && !q.UsesFailureConfirmation() {
-		// 规则已不再是「降智开 BPS」：丢掉残留的连续次数，改回来时重新计数。
-		// 使用连续不合格确认的规则（严格降智巡检）靠这个计数触发处置，不能清。
+		// 当前规则无需多轮确认，清除旧的失败计数。
 		if _, err = tx.ExecContext(ctx, `DELETE FROM account_quality_states WHERE plan_id=$1`, plan.ID); err != nil {
 			return "", err
 		}
@@ -326,24 +369,36 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 	switch {
 	case outcome == "inconclusive":
 		action = "inconclusive"
-	case outcome == "failed" && state.Action != "":
+	case (outcome == "failed" || outcome == "overload") && state.Action != "":
 		action = "already_quarantined"
+		clearOverloadRest := outcome == "failed" && state.RetestReason == "overload" && q.RetestRestMinutes == 0
+		// A 5xx probe can confirm overload on a hold originally acquired by an answer test.
+		recordProbe := outcome == "overload" && state.StateProbeModel == ""
+		if clearOverloadRest || recordProbe {
+			if clearOverloadRest {
+				state.RetestReason, state.RetestAfter = "", nil
+			} else {
+				state.StateProbeModel = plan.ModelID
+			}
+			if err = qualityUpsertState(ctx, tx, plan.ID, state); err != nil {
+				return "", err
+			}
+		}
 	case outcome == "failed" && q.UsesFailureConfirmation() && state.FailureStreak+1 < q.ConfirmRounds:
-		// Multi-round confirmation: count this failed round and wait for the
-		// remaining confirmations before mutating the account. Inconclusive
-		// rounds neither advance nor reset the streak; a passed round resets
-		// it (handled below).
 		state.FailureStreak++
 		if err = qualityUpsertState(ctx, tx, plan.ID, state); err != nil {
 			return "", err
 		}
 		action = fmt.Sprintf("failure_counted:%d/%d", state.FailureStreak, q.ConfirmRounds)
-	case outcome == "failed":
+	case outcome == "failed" || outcome == "overload":
 		state.FailureStreak = 0
 		state.Action = q.Action
 		switch q.Action {
 		case "disable_scheduling":
 			if schedulable {
+				if directProbe {
+					state.StateProbeModel = plan.ModelID
+				}
 				_, err = tx.ExecContext(ctx, `UPDATE accounts SET schedulable=false, updated_at=clock_timestamp() WHERE id=$1`, plan.AccountID)
 				changed = true
 				action = "scheduling_disabled"

@@ -2826,6 +2826,9 @@ func TestOpenAIGatewayService_OAuthPassthrough_GroupForceOpenAIUltrafastOverride
 	require.Equal(t, OpenAIFastTierUltrafast, gjson.GetBytes(upstream.lastBody, "service_tier").String())
 	require.NotNil(t, result.ServiceTier)
 	require.Equal(t, OpenAIFastTierUltrafast, *result.ServiceTier)
+	require.True(t, result.serviceTierEvidence.captured)
+	require.Equal(t, OpenAIFastTierUltrafast, optionalStringValue(result.serviceTierEvidence.outbound))
+	require.Empty(t, result.serviceTierEvidence.response)
 }
 
 func TestOpenAIGatewayService_OAuthLegacy_GroupForceOpenAIUltrafast(t *testing.T) {

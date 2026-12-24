@@ -2408,6 +2408,7 @@ export default {
           empty: '点击「开始探针测试」，结果会显示在这里。',
           verdictHealthy: '满血',
           verdictDegraded: '降智',
+          verdictOverload: '上游过载',
           verdictInconclusive: '无法判断',
           reason: '结论说明',
           failure: '失败原因',

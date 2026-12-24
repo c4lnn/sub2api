@@ -25,6 +25,8 @@ const PelicanDeliveryContract = "所有账号使用相同交付约定：直接�
 
 var pelicanHTMLPattern = regexp.MustCompile(`(?i)<(?:!doctype\s+html|html|svg)[\s>]`)
 
+const qualitySkipAccountError = "account_status_error"
+
 // Failures that describe the model's output rather than the account; group tests keep
 // them as the group's answer instead of trying another account.
 const (
@@ -157,10 +159,21 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 	if err != nil || !claimed {
 		return false
 	}
+	var account *Account
+	if q := plan.PelicanConfig.Quality; q != nil && q.OAuth401MaxRounds == 0 && q.Action != QualityActionOpenAITwoFAAdmission &&
+		!plan.ManualQualityRun && plan.TriggerSource == "" && s.accountTestSvc != nil && s.accountTestSvc.accountRepo != nil {
+		if current, lookupErr := s.accountTestSvc.accountRepo.GetByID(ctx, plan.AccountID); lookupErr == nil {
+			account = current
+			if account != nil && account.Status == StatusError {
+				s.finishErrorAccountSkip(plan, now, until)
+				return false
+			}
+		}
+	}
 	// Re-read quota after claiming: the account may have exhausted its quota
 	// since template selection or ListDue. Do not turn a skipped run into a
 	// quality verdict, or disturb ownership used by later recovery rounds.
-	available, quotaErr := s.qualityTemplateQuotaAvailable(ctx, plan)
+	available, quotaErr := s.qualityTemplateQuotaAvailable(ctx, plan, account)
 	if quotaErr != nil || !available {
 		logger.LegacyPrintf("service.scheduled_test_runner", "pelican plan=%d account=%d skipped: template quota unavailable", plan.ID, plan.AccountID)
 		finishCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
@@ -188,7 +201,15 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 		snapshot.TriggerSource = "scheduled"
 	}
 	applyTriggeredQuality := true
-	if triggeredAccount != nil {
+	if plan.StateProbeRetestModel != "" {
+		// A 5xx can temporarily replace an answer test with a direct probe.
+		// Only the same probe can release its hold, even on a later cron run.
+		plan.ModelID = plan.StateProbeRetestModel
+		snapshot.ModelID, snapshot.ModelIDs = plan.ModelID, nil
+		snapshot.QuestionKind, snapshot.TestChannel = OpenAICodexStateProbeQuestionKind, "account"
+		snapshot.ParallelCount = 1
+		snapshot.Prompt, snapshot.PromptMode, snapshot.PelicanQuestion = "", "", nil
+	} else if triggeredAccount != nil {
 		snapshot, applyTriggeredQuality = quality5xxTestConfig(triggeredAccount, plan.ModelID, snapshot)
 	}
 	plan.PelicanConfig = &snapshot
@@ -196,7 +217,10 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 	// after a rule is saved. Advance the claimed schedule without running a
 	// probe or recording a misleading inconclusive quality round.
 	if isOpenAICodexStateProbePlan(plan.PelicanConfig) && s.accountTestSvc != nil {
-		account, lookupErr := s.accountTestSvc.accountRepo.GetByID(ctx, plan.AccountID)
+		var lookupErr error
+		if account == nil {
+			account, lookupErr = s.accountTestSvc.accountRepo.GetByID(ctx, plan.AccountID)
+		}
 		ignoreBPS := plan.PelicanConfig.Quality != nil && (plan.PelicanConfig.Quality.Action == QualityActionEnableBPS || plan.PelicanConfig.BPSRecoveryPending)
 		if lookupErr != nil || openAICodexStateProbeUnsupportedReason(account, plan.ModelID, ignoreBPS) != "" {
 			logger.LegacyPrintf("service.scheduled_test_runner", "state probe plan=%d account=%d skipped: account unavailable or unsupported", plan.ID, plan.AccountID)
@@ -255,7 +279,7 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 	var allowed []string
 	var catalogErr error
 	if plan.PelicanConfig.Quality != nil {
-		allowed, _, catalogErr = s.scheduledSvc.eligibleQualityModels(runCtx, plan)
+		allowed, _, catalogErr = s.scheduledSvc.eligibleQualityModels(runCtx, plan, account)
 	}
 	var wg sync.WaitGroup
 	workers := len(results)
@@ -325,10 +349,7 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 			result.QualityRoundID = until.Format(time.RFC3339Nano)
 			result.QualityAction = "comparison_pending"
 		}
-		applyBatch := applyTriggeredQuality
-		if plan.TriggerSource == quality5xxSource && plan.TriggerObservedAt != nil && s.qualityTrigger != nil {
-			applyBatch = applyBatch && s.qualityTrigger.signalIsCurrent(plan.AccountID, *plan.TriggerObservedAt)
-		}
+		applyBatch := applyTriggeredQuality && s.qualityTrigger.signalState(saveCtx, plan) == qualitySignalCurrent
 		run := &QualityBatchRun{Apply: applyBatch, Plan: plan, Until: until, Results: results, Episode: plan.Quality5xxEpisode,
 			Trigger: plan.TriggerSource, ObservedAt: plan.TriggerObservedAt}
 		if err := s.sharedQualityBatchRepo().CollectQualityBatch(saveCtx, run); err != nil {
@@ -346,13 +367,10 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 	roundSaved := false
 	if plan.PelicanConfig.Quality != nil {
 		qualityAction = "inconclusive"
-		freshSignal := true
-		if plan.TriggerSource == quality5xxSource && plan.TriggerObservedAt != nil && s.qualityTrigger != nil {
-			freshSignal = s.qualityTrigger.signalIsCurrent(plan.AccountID, *plan.TriggerObservedAt)
-		}
-		if applyTriggeredQuality && freshSignal && (qualityRoundHasResults(results) || plan.PelicanConfig.Quality.Action == QualityActionOpenAITwoFAAdmission) {
+		outcome, apply := qualityDisposition(plan.PelicanConfig, results, s.qualityTrigger.signalState(saveCtx, plan))
+		plan.QualityRoundIncomplete = qualityRoundHasSkippedSamples(results)
+		if applyTriggeredQuality && apply && (qualityRoundHasResults(results) || plan.PelicanConfig.Quality.Action == QualityActionOpenAITwoFAAdmission) {
 			var actionErr error
-			outcome := qualityRoundOutcome(results)
 			if store, ok := s.planRepo.(Quality429Repository); ok && len(Quality429Models(plan, results)) > 0 {
 				qualityAction, actionErr = store.SaveQuality429Round(saveCtx, plan, until, results, outcome)
 				if actionErr != nil {
@@ -441,6 +459,22 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 		return false
 	}
 	return true
+}
+
+func (s *ScheduledTestRunnerService) finishErrorAccountSkip(plan *ScheduledTestPlan, started, until time.Time) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	snapshot := *plan.PelicanConfig
+	snapshot.TriggerSource = "scheduled"
+	result := &ScheduledTestResult{PlanID: plan.ID, Status: "skipped", ErrorMessage: qualitySkipAccountError,
+		StartedAt: started, FinishedAt: time.Now(), PelicanConfig: &snapshot, QualityRoundID: until.Format(time.RFC3339Nano)}
+	saved, err := s.planRepo.FinishErrorAccountSkippedPelican(ctx, plan, until, result)
+	if err == nil && saved {
+		err = s.scheduledSvc.resultRepo.PruneOldResults(ctx, plan.ID, plan.MaxResults)
+	}
+	if err != nil {
+		logger.LegacyPrintf("service.scheduled_test_runner", "pelican plan=%d account skip finish failed: %v", plan.ID, err)
+	}
 }
 
 // Each sample runs in its own goroutine, outside Gin recovery. Always return a

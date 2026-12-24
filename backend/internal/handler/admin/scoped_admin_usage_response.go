@@ -16,8 +16,8 @@ func scopedAdminUsageLogResponse(record *service.UsageLog) gin.H {
 	// 在转换前移除关联，避免构造含原始密钥、用户余额等内容的嵌套 DTO。
 	flat := *record
 	flat.User, flat.APIKey, flat.Group, flat.Subscription, flat.Account = nil, nil, nil, nil, nil
-	usage := dto.UsageLogFromServiceAdmin(&flat)
-	return gin.H{
+	usage := adminUsageLogWithTierEvidence(&flat)
+	out := gin.H{
 		"id":                           usage.ID,
 		"user_id":                      usage.UserID,
 		"api_key_id":                   usage.APIKeyID,
@@ -82,6 +82,20 @@ func scopedAdminUsageLogResponse(record *service.UsageLog) gin.H {
 		"account_rate_multiplier":      usage.AccountRateMultiplier,
 		"account_stats_cost":           usage.AccountStatsCost,
 	}
+	if usage.OutboundServiceTier != nil {
+		out["outbound_service_tier"] = *usage.OutboundServiceTier
+	}
+	if usage.UpstreamResponseServiceTier != nil {
+		out["upstream_response_service_tier"] = *usage.UpstreamResponseServiceTier
+	}
+	return out
+}
+
+func adminUsageLogWithTierEvidence(record *service.UsageLog) *dto.AdminUsageLog {
+	usage := dto.UsageLogFromServiceAdmin(record)
+	usage.OutboundServiceTier = record.OutboundServiceTier
+	usage.UpstreamResponseServiceTier = record.UpstreamResponseServiceTier
+	return usage
 }
 
 func adminUsageLogResponses(c *gin.Context, records []service.UsageLog) any {
@@ -94,7 +108,7 @@ func adminUsageLogResponses(c *gin.Context, records []service.UsageLog) any {
 	}
 	out := make([]dto.AdminUsageLog, 0, len(records))
 	for i := range records {
-		out = append(out, *dto.UsageLogFromServiceAdmin(&records[i]))
+		out = append(out, *adminUsageLogWithTierEvidence(&records[i]))
 	}
 	return out
 }

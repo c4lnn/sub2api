@@ -610,17 +610,17 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		return nil, handleErr
 	}
 
-	// Propagate ServiceTier and ReasoningEffort to result for billing.
-	// 计费 tier 优先采用上游回显值；上游未回显时回退到最终出站 body（经过
-	// fast policy filter/force 之后）里的 tier，policy filter 删掉字段后不再
-	// 按原请求 Fast 计费。
-	if handleErr == nil && result != nil {
-		if tier := resolvedOpenAIUpstreamServiceTier(c, extractOpenAIServiceTierFromBody(responsesBody)); tier != nil {
-			result.ServiceTier = tier
-		}
-		if responsesReq.Reasoning != nil && responsesReq.Reasoning.Effort != "" {
-			re := responsesReq.Reasoning.Effort
-			result.ReasoningEffort = &re
+	if result != nil {
+		tier := extractOpenAIServiceTierFromBody(responsesBody)
+		result.serviceTierEvidence = openAIServiceTierEvidenceFromContext(c, tier)
+		if handleErr == nil {
+			if tier != nil {
+				result.ServiceTier = tier
+			}
+			if responsesReq.Reasoning != nil && responsesReq.Reasoning.Effort != "" {
+				re := responsesReq.Reasoning.Effort
+				result.ReasoningEffort = &re
+			}
 		}
 	}
 
@@ -883,6 +883,7 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 		regionalMeterObserveUsage(c.Request.Context(), raw, "json")
 	}
 	observer.ObserveServiceTier(finalResponse.ServiceTier, true)
+	observer.observeReportedOpenAIServiceTier(finalResponse.ServiceTier, true)
 	if strings.TrimSpace(finalResponse.Status) == "failed" {
 		payload := terminalRawPayload
 		if len(payload) == 0 {
