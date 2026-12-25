@@ -132,15 +132,15 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 		t := k.Window5hStart.Add(service.RateLimitWindow5h)
 		out.Reset5hAt = &t
 	}
-	if k.Window1dStart != nil && !service.IsWindowExpired(k.Window1dStart, service.RateLimitWindow1d) {
-		t := k.Window1dStart.Add(service.RateLimitWindow1d)
+	if k.RateLimit1d > 0 || !service.IsWindowExpired(k.Window1dStart, service.RateLimitWindow1d) {
+		t := service.NextAPIKeyDailyReset(time.Now())
 		out.Reset1dAt = &t
 	}
 	if k.Window7dStart != nil && !service.IsWindowExpired(k.Window7dStart, service.RateLimitWindow7d) {
 		t := k.Window7dStart.Add(service.RateLimitWindow7d)
 		out.Reset7dAt = &t
 	}
-	if strings.HasPrefix(k.Key, "app:") {
+	if strings.HasPrefix(k.Key, "app:") || strings.HasPrefix(k.Key, "sk-app.") {
 		out.Key = ""
 		out.PelicanSelfTest = service.IsPelicanSelfKey(k.Key, k.UserID)
 	}
@@ -285,6 +285,7 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 		openCodeGoUsage = state
 	}
 	out := &Account{
+		StreamOnly:              a.StreamOnly,
 		ID:                      a.ID,
 		Name:                    a.Name,
 		Notes:                   a.Notes,
@@ -512,6 +513,7 @@ func AccountListItemFromAccount(a *Account) *AccountListItem {
 		return nil
 	}
 	return &AccountListItem{
+		StreamOnly:             a.StreamOnly,
 		UpstreamChannelBinding: a.UpstreamChannelBinding,
 		ID:                     a.ID, Name: a.Name, Notes: a.Notes, Platform: a.Platform, Type: a.Type,
 		Credentials: a.Credentials, CredentialsStatus: a.CredentialsStatus, Extra: a.Extra,

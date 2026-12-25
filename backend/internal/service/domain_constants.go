@@ -249,6 +249,7 @@ const DingTalkConnectSyntheticEmailDomain = "@dingtalk-connect.invalid"
 const (
 	// 注册设置
 	SettingKeyRegistrationEnabled                = "registration_enabled"                   // 是否开放注册
+	SettingKeyEmailCodeProtection                = "email_code_protection"                  // 发码前跨接口限额，默认关闭
 	SettingKeyLoginRateLimitEnabled              = "login_rate_limit_enabled"               // 登录频率限制与失败 IP 封禁（默认开启）
 	SettingKeyRegistrationIPLimitEnabled         = "registration_ip_limit_enabled"          // 同一 IP 最多注册两个账号（默认开启）
 	SettingKeyEmailVerifyEnabled                 = "email_verify_enabled"                   // 是否开启邮件验证
@@ -297,6 +298,9 @@ const (
 	SettingKeyTurnstileEnabled   = "turnstile_enabled"    // 是否启用 Turnstile 验证
 	SettingKeyTurnstileSiteKey   = "turnstile_site_key"   // Turnstile Site Key
 	SettingKeyTurnstileSecretKey = "turnstile_secret_key" // Turnstile Secret Key
+	// SettingKeyTurnstileLoginExemptThreshold 登录 Turnstile 累计充值豁免阈值（金额，站内余额口径）：
+	// 累计充值（users.total_recharged）严格大于该值的账号登录时免 Turnstile 校验；0 表示关闭豁免。
+	SettingKeyTurnstileLoginExemptThreshold = "turnstile_login_exempt_threshold"
 
 	// 腾讯天御验证码设置
 	SettingKeyTencentCaptchaEnabled        = "tencent_captcha_enabled"
@@ -677,6 +681,12 @@ const (
 	// SettingKeyOpenAIResponseHeaderTimeoutSettings stores the admin-configurable
 	// OpenAI/Codex response-header timeout and enable toggle.
 	SettingKeyOpenAIResponseHeaderTimeoutSettings = "openai_response_header_timeout_settings"
+	SettingKeyOpenAIWebSocketIngressMode          = "openai_websocket_ingress_mode"
+	SettingKeyOpenAIWebSocketIngressEnabled       = "openai_websocket_ingress_enabled"
+
+	OpenAIWebSocketIngressModeAuto     = "auto"
+	OpenAIWebSocketIngressModeEnabled  = "enabled"
+	OpenAIWebSocketIngressModeDisabled = "disabled"
 
 	// =========================
 	// Stream Timeout Handling

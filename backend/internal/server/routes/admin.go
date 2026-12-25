@@ -489,6 +489,8 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.GET("/opencode-go-usage/settings", h.Admin.Account.GetOpenCodeGoUsageSettings)
 		accounts.PUT("/opencode-go-usage/settings", h.Admin.Account.UpdateOpenCodeGoUsageSettings)
 		accounts.GET("/:id", h.Admin.Account.GetByID)
+		accounts.GET("/:id/anti-distillation", h.Admin.Account.GetAntiDistillation)
+		accounts.PUT("/:id/anti-distillation", h.Admin.Account.SaveAntiDistillation)
 		if h.Admin.OpenAIOAuthReauth != nil {
 			accounts.POST("/:id/auth-connections/use-legacy", h.Admin.OpenAIOAuthReauth.SelectLegacyAuthConnection)
 			accounts.PUT("/:id/auth-connections/:connection_id/api-key", h.Admin.OpenAIOAuthReauth.RotateConnectionAPIKey)
@@ -643,7 +645,14 @@ func registerSupportTicketRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	{
 		tickets.GET("", h.SupportTicket.AdminList)
 		tickets.GET("/summary", h.SupportTicket.AdminSummary)
+		tickets.GET("/users/:user_id/ticket-ban", h.SupportTicket.AdminGetUserBan)
+		tickets.POST("/users/:user_id/ticket-ban", h.SupportTicket.AdminSetUserBan)
+		tickets.POST("/users/:user_id/ticket-temp-ban/clear", h.SupportTicket.AdminClearUserTempBan)
+		tickets.POST("/attachments", h.SupportTicket.AdminUploadAttachment)
+		tickets.GET("/attachments/:attachmentId", h.SupportTicket.AdminAttachmentContent)
+		tickets.DELETE("/attachments/:attachmentId", h.SupportTicket.AdminDeleteAttachment)
 		tickets.GET("/:id", h.SupportTicket.AdminGet)
+		tickets.POST("/:id/ai-review", h.SupportTicket.AdminAIReview)
 		tickets.POST("/:id/messages", h.SupportTicket.AdminReply)
 		tickets.POST("/:id/status", h.SupportTicket.AdminSetStatus)
 		tickets.DELETE("/:id", h.SupportTicket.AdminDelete)
@@ -815,6 +824,8 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		// OpenAI/Codex 响应头超时配置
 		adminSettings.GET("/openai-response-header-timeout", h.Admin.Setting.GetOpenAIResponseHeaderTimeoutSettings)
 		adminSettings.PUT("/openai-response-header-timeout", h.Admin.Setting.UpdateOpenAIResponseHeaderTimeoutSettings)
+		adminSettings.GET("/openai-websocket-ingress", h.Admin.Setting.GetOpenAIWebSocketIngress)
+		adminSettings.PUT("/openai-websocket-ingress", h.Admin.Setting.UpdateOpenAIWebSocketIngress)
 		adminSettings.GET("/account-performance", h.Admin.Setting.GetAccountPerformanceSettings)
 		adminSettings.PUT("/account-performance", h.Admin.Setting.UpdateAccountPerformanceSettings)
 		// 请求整流器配置
@@ -1021,6 +1032,8 @@ func registerScheduledTestRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	admin.POST("/account-quality-plans/:id/ownership/reconcile", h.Admin.ScheduledTest.QualityOwnershipReconcile)
 	admin.POST("/account-quality-plans/:id/ownership/restore", h.Admin.ScheduledTest.QualityOwnershipRestore)
 	admin.POST("/account-quality-plans/:id/ownership/remove-model", h.Admin.ScheduledTest.QualityOwnershipRemoveModel)
+	admin.GET("/account-quality-strict-patrol", h.Admin.ScheduledTest.GetStrictQualityPatrol)
+	admin.PUT("/account-quality-strict-patrol", h.Admin.ScheduledTest.UpdateStrictQualityPatrol)
 	admin.GET("/account-quality-templates", h.Admin.ScheduledTest.ListQualityTemplates)
 	admin.GET("/account-quality-presets", h.Admin.ScheduledTest.ListQualityPresets)
 	admin.POST("/account-quality-presets", h.Admin.ScheduledTest.CreateQualityPreset)

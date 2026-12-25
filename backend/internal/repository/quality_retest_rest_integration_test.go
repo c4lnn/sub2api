@@ -42,7 +42,8 @@ func (f *qualityBPSFixture) expireRest() {
 func TestQualityOverloadFirstProbeAndRepeatedUnknowns(t *testing.T) {
 	ctx := context.Background()
 	minutes := 17
-	f := newQualityBPSFixture(t, `{}`, &service.QualityPolicy{Action: "disable_scheduling", AutoRestore: true, TriggerOnUpstream5xx: true, OverloadRetestMinutes: &minutes})
+	f := newQualityBPSFixture(t, `{}`, &service.QualityPolicy{Action: "disable_scheduling", AutoRestore: true, TriggerOnUpstream5xx: true,
+		OverloadRetestMinutes: &minutes, ConfirmRounds: 2})
 	current := f.currentQualityPlan
 	const enabled = `SELECT count(*) FROM accounts WHERE id=$1 AND schedulable`
 	const owned = `SELECT count(*) FROM account_quality_states s JOIN scheduled_test_plans p ON p.id=s.plan_id WHERE p.account_id=$1`
@@ -344,6 +345,46 @@ func TestQualityOverloadRestorationGuards(t *testing.T) {
 			require.Equal(t, which == "unrelated edit", f.count(`SELECT count(*) FROM accounts WHERE id=$1 AND schedulable`) == 1)
 		})
 	}
+}
+
+func TestQualityRetestRestStartsOnlyAfterFailureConfirmation(t *testing.T) {
+	ctx := context.Background()
+	var target, other int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('confirmation-target','openai') RETURNING id`).Scan(&target))
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('confirmation-other','openai') RETURNING id`).Scan(&other))
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(ctx, `DELETE FROM groups WHERE id IN ($1,$2)`, target, other)
+	})
+	f := newQualityBPSFixture(t, `{}`, &service.QualityPolicy{
+		Action: "remove_groups", RemoveGroupIDs: []int64{target}, AutoRestore: true, ConfirmRounds: 2, RetestRestMinutes: 60,
+	})
+	f.exec(`INSERT INTO account_groups(account_id,group_id) VALUES($1,$2),($1,$3)`, target, other)
+	const memberships = `SELECT count(*) FROM account_groups WHERE account_id=$1`
+
+	require.Equal(t, "failure_counted:1/2", f.apply("failed"))
+	require.Equal(t, 2, f.count(memberships))
+	require.Nil(t, qualityRestDeadline(t, f.plan.ID))
+
+	nextRound := func(outcome string) string {
+		t.Helper()
+		require.NoError(t, f.plans.FinishPelican(ctx, f.plan.ID, f.until, time.Now()))
+		f.claim()
+		return f.apply(outcome)
+	}
+	require.Equal(t, "passed", nextRound("passed"))
+	require.Equal(t, "failure_counted:1/2", nextRound("failed"))
+	require.Equal(t, "inconclusive", nextRound("inconclusive"))
+	require.Equal(t, "groups_removed", nextRound("failed"))
+	require.Equal(t, 1, f.count(memberships))
+	var remainingGroup int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT group_id FROM account_groups WHERE account_id=$1`, f.account).Scan(&remainingGroup))
+	require.Equal(t, other, remainingGroup)
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM accounts WHERE id=$1 AND schedulable`))
+	require.NotNil(t, qualityRestDeadline(t, f.plan.ID))
+
+	f.expireRest()
+	require.Equal(t, "restored", nextRound("passed"))
+	require.Equal(t, 2, f.count(memberships))
 }
 
 func TestQualityRetestRestBlocksEveryClaimUntilDeadline(t *testing.T) {

@@ -48,6 +48,8 @@ GET	/api/v1/admin/account-quality-presets	read	admin	none	false	true	-
 POST	/api/v1/admin/account-quality-presets	write	admin	none	false	true	-
 PUT	/api/v1/admin/account-quality-presets/:id	write	admin	none	false	true	-
 GET	/api/v1/admin/account-quality-results	read	admin	none	false	true	-
+GET	/api/v1/admin/account-quality-strict-patrol	read	admin	none	false	true	-
+PUT	/api/v1/admin/account-quality-strict-patrol	write	admin	none	false	true	-
 GET	/api/v1/admin/account-quality-templates	read	admin	none	false	true	-
 POST	/api/v1/admin/account-quality-templates	write	admin	none	false	true	-
 DELETE	/api/v1/admin/account-quality-templates/:id	dangerous	admin	none	false	true	-
@@ -57,6 +59,8 @@ POST	/api/v1/admin/accounts	write	admin	none	true	true	accounts.create
 DELETE	/api/v1/admin/accounts/:id	dangerous	admin	none	true	true	accounts.delete
 GET	/api/v1/admin/accounts/:id	read	admin	none	true	true	accounts.read
 PUT	/api/v1/admin/accounts/:id	write	admin	none	true	true	accounts.credentials,accounts.groups,accounts.models.write,accounts.network,accounts.schedule,accounts.status,accounts.update
+GET	/api/v1/admin/accounts/:id/anti-distillation	read	admin	none	false	true	-
+PUT	/api/v1/admin/accounts/:id/anti-distillation	write	admin	none	false	true	-
 POST	/api/v1/admin/accounts/:id/apply-oauth-credentials	secret	admin	none	true	true	-
 GET	/api/v1/admin/accounts/:id/auth-connections	secret	admin	none	false	true	-
 POST	/api/v1/admin/accounts/:id/auth-connections	secret	admin	none	false	true	-
@@ -713,6 +717,8 @@ GET	/api/v1/admin/settings/openai-images-oauth-unavailable-cooldown	read	admin	n
 PUT	/api/v1/admin/settings/openai-images-oauth-unavailable-cooldown	write	admin	none	false	true	-
 GET	/api/v1/admin/settings/openai-response-header-timeout	read	admin	none	false	true	-
 PUT	/api/v1/admin/settings/openai-response-header-timeout	write	admin	none	false	true	-
+GET	/api/v1/admin/settings/openai-websocket-ingress	read	admin	none	false	true	-
+PUT	/api/v1/admin/settings/openai-websocket-ingress	write	admin	none	false	true	-
 GET	/api/v1/admin/settings/overload-cooldown	read	admin	none	false	true	-
 PUT	/api/v1/admin/settings/overload-cooldown	write	admin	none	false	true	-
 GET	/api/v1/admin/settings/panel-rate-limit	read	admin	none	false	true	-
@@ -745,9 +751,16 @@ POST	/api/v1/admin/subscriptions/bulk-assign	write	admin	none	false	true	subscri
 GET	/api/v1/admin/support-tickets	read	admin	none	false	true	-
 DELETE	/api/v1/admin/support-tickets/:id	dangerous	admin	none	false	true	-
 GET	/api/v1/admin/support-tickets/:id	read	admin	none	false	true	-
+POST	/api/v1/admin/support-tickets/:id/ai-review	write	admin	none	false	true	-
 POST	/api/v1/admin/support-tickets/:id/messages	write	admin	none	false	true	-
 POST	/api/v1/admin/support-tickets/:id/status	write	admin	none	false	true	-
 GET	/api/v1/admin/support-tickets/summary	read	admin	none	false	true	-
+POST	/api/v1/admin/support-tickets/attachments	write	admin	none	false	true	-
+GET	/api/v1/admin/support-tickets/attachments/:attachmentId	read	admin	none	false	true	-
+DELETE	/api/v1/admin/support-tickets/attachments/:attachmentId	write	admin	none	false	true	-
+GET	/api/v1/admin/support-tickets/users/:user_id/ticket-ban	read	admin	none	false	true	-
+POST	/api/v1/admin/support-tickets/users/:user_id/ticket-ban	write	admin	none	false	true	-
+POST	/api/v1/admin/support-tickets/users/:user_id/ticket-temp-ban/clear	write	admin	none	false	true	-
 GET	/api/v1/admin/system/check-updates	read	admin	none	false	true	system.read
 GET	/api/v1/admin/system/mihomo	read	admin	none	false	true	-
 POST	/api/v1/admin/system/mihomo	dangerous	admin	none	false	true	-
@@ -862,11 +875,13 @@ POST	/api/v1/payment/orders/verify	user	user	none	false	false	-
 GET	/api/v1/payment/plans	user	user	none	false	false	-
 POST	/api/v1/payment/public/orders/resolve	public	handler	none	false	false	-
 POST	/api/v1/payment/public/orders/verify	public	handler	none	false	false	-
+GET	/api/v1/payment/webhook/5fbao	public	handler	none	false	false	-
 POST	/api/v1/payment/webhook/airwallex	public	handler	none	false	false	-
 POST	/api/v1/payment/webhook/alipay	public	handler	none	false	false	-
 POST	/api/v1/payment/webhook/bepusdt	public	handler	none	false	false	-
 GET	/api/v1/payment/webhook/easypay	public	handler	none	false	false	-
 POST	/api/v1/payment/webhook/easypay	public	handler	none	false	false	-
+GET	/api/v1/payment/webhook/qufu	public	handler	none	false	false	-
 POST	/api/v1/payment/webhook/stripe	public	handler	none	false	false	-
 POST	/api/v1/payment/webhook/wxpay	public	handler	none	false	false	-
 GET	/api/v1/plugin-ui/:token/*path	capability	handler	none	false	false	-

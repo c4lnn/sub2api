@@ -18,6 +18,8 @@ type SystemSettings struct {
 	OpenAICodexTicketFailClosed         bool
 	OpenAICodexTicketStrategy           string
 	RegistrationEnabled                 bool
+	emailCodeProtectionRaw              string
+	EmailCodeProtection                 EmailCodeProtection
 	LoginRateLimitEnabled               bool // 登录频率限制与失败 IP 封禁（默认开启）
 	RegistrationIPLimitEnabled          bool // 同一 IP 最多注册两个账号（默认开启）
 	EmailVerifyEnabled                  bool
@@ -54,6 +56,7 @@ type SystemSettings struct {
 	TurnstileSiteKey                       string
 	TurnstileSecretKey                     string
 	TurnstileSecretKeyConfigured           bool
+	TurnstileLoginExemptThreshold          float64 // 登录 Turnstile 累计充值豁免阈值（0=关闭豁免）
 	TencentCaptchaEnabled                  bool
 	TencentCaptchaAppID                    string
 	TencentCaptchaAppSecretKey             string
@@ -669,6 +672,8 @@ const (
 
 // BetaPolicyRule 单条 Beta 策略规则
 type BetaPolicyRule struct {
+	AllowAccountIDs      []int64  `json:"allow_account_ids,omitempty"`
+	AllowGroupIDs        []int64  `json:"allow_group_ids,omitempty"`
 	BetaToken            string   `json:"beta_token"`                       // beta token 值
 	Action               string   `json:"action"`                           // "pass" | "filter" | "block"
 	Scope                string   `json:"scope"`                            // "all" | "oauth" | "apikey" | "bedrock"

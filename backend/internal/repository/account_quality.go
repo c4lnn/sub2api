@@ -71,11 +71,12 @@ type qualityState struct {
 	AccountVersion    time.Time       `json:"account_version"`
 	Removed           []qualityGroup  `json:"removed"`
 	Remaining         json.RawMessage `json:"remaining"`
-	// 以下只用于「降智开 BPS」：连续降智轮数、开启后连续满血轮数，以及开启前 / 开启时 BPS 相关 Extra 的快照。
-	FailureStreak int                        `json:"failure_streak,omitempty"`
-	PassStreak    int                        `json:"pass_streak,omitempty"`
-	BPSPrevious   map[string]json.RawMessage `json:"bps_previous,omitempty"`
-	BPSApplied    map[string]json.RawMessage `json:"bps_applied,omitempty"`
+	// FailureStreak 由多轮失败确认和「降智开 BPS」共用。
+	FailureStreak int `json:"failure_streak,omitempty"`
+	// 以下仅用于「降智开 BPS」的恢复确认和 Extra 快照。
+	PassStreak  int                        `json:"pass_streak,omitempty"`
+	BPSPrevious map[string]json.RawMessage `json:"bps_previous,omitempty"`
+	BPSApplied  map[string]json.RawMessage `json:"bps_applied,omitempty"`
 	// ModelRateLimits stores the pre-existing native cooldown entry for each
 	// model key so a quality rule can restore it without clearing unrelated
 	// cooldowns.
@@ -106,6 +107,15 @@ func (r *scheduledTestPlanRepository) ApplyQualityOutcome(ctx context.Context, p
 		return "", err
 	}
 	return action, nil
+}
+
+// HasQualityState reports whether the plan currently owns an account
+// mutation (a non-empty quality action state). The strict quality patrol
+// sync uses it to keep plans whose removal is still awaiting auto-restore.
+func (r *scheduledTestPlanRepository) HasQualityState(ctx context.Context, planID int64) (bool, error) {
+	var exists bool
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM account_quality_states WHERE plan_id=$1 AND COALESCE(state->>'action','')<>'')`, planID).Scan(&exists)
+	return exists, err
 }
 
 func qualityActionRollsBack(action string) bool {
@@ -343,8 +353,8 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 		*commit = state.RecoveryConfig == nil || !qualityActionRollsBack(action)
 		return action, nil
 	}
-	if state.Action == "" && state.FailureStreak > 0 {
-		// 规则已不再是「降智开 BPS」：丢掉残留的连续次数，改回来时重新计数。
+	if state.Action == "" && state.FailureStreak > 0 && !q.UsesFailureConfirmation() {
+		// 当前规则无需多轮确认，清除旧的失败计数。
 		if _, err = tx.ExecContext(ctx, `DELETE FROM account_quality_states WHERE plan_id=$1`, plan.ID); err != nil {
 			return "", err
 		}
@@ -374,7 +384,14 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 				return "", err
 			}
 		}
+	case outcome == "failed" && q.UsesFailureConfirmation() && state.FailureStreak+1 < q.ConfirmRounds:
+		state.FailureStreak++
+		if err = qualityUpsertState(ctx, tx, plan.ID, state); err != nil {
+			return "", err
+		}
+		action = fmt.Sprintf("failure_counted:%d/%d", state.FailureStreak, q.ConfirmRounds)
 	case outcome == "failed" || outcome == "overload":
+		state.FailureStreak = 0
 		state.Action = q.Action
 		switch q.Action {
 		case "disable_scheduling":
@@ -405,6 +422,12 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 				return "", err
 			}
 			if err = qualityUpsertState(ctx, tx, plan.ID, state); err != nil {
+				return "", err
+			}
+		} else if q.UsesFailureConfirmation() {
+			// The confirmed failure changed nothing (e.g. the account was
+			// already out of the target groups); drop the counting state.
+			if _, err = tx.ExecContext(ctx, `DELETE FROM account_quality_states WHERE plan_id=$1`, plan.ID); err != nil {
 				return "", err
 			}
 		}
@@ -442,6 +465,12 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 		}
 		changed = true
 		action = "restored"
+	case outcome == "passed" && state.Action == "" && state.FailureStreak > 0:
+		// A passed round resets a pending failure-confirmation streak.
+		if _, err = tx.ExecContext(ctx, `DELETE FROM account_quality_states WHERE plan_id=$1`, plan.ID); err != nil {
+			return "", err
+		}
+		action = "passed"
 	case outcome == "passed":
 		action = "passed"
 	}

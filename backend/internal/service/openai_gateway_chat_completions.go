@@ -239,6 +239,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		// CC 入站经 CC→Responses→Anthropic 转换链直通供应商原生 Anthropic 端点。
 		return s.forwardChatCompletionsViaNativeAnthropic(ctx, c, account, body, defaultMappedModel)
 	case APIProtocolChatCompletions:
+		SetActualOpenAIUpstreamEndpoint(c, grokChatRawEndpoint)
 		if convertResponsesShape {
 			chatBody, err := s.convertResponsesShapedChatBody(body, account)
 			if err != nil {
@@ -553,7 +554,8 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		if account.Type == AccountTypeAPIKey &&
 			!account.routesByModel() &&
 			openai_compat.ResolveResponsesSupport(account.Extra) == openai_compat.ResponsesSupportUnknown &&
-			!isResponsesEndpointSupportedByStatus(resp.StatusCode) {
+			(isResponsesEndpointUnsupportedHTTPResponse(resp.StatusCode, upstreamMsg, respBody) ||
+				(resp.StatusCode == http.StatusNotFound && isConvertedResponsesInputStringRejectionBody(respBody))) {
 			logger.L().Info("openai chat_completions: /responses unsupported, falling back to raw chat completions",
 				zap.Int64("account_id", account.ID),
 				zap.Int("upstream_status", resp.StatusCode),
@@ -731,7 +733,17 @@ func splitResponsesValidationFields(value string) ([]string, bool) {
 }
 
 func isConvertedResponsesInputStringRejection(status int, responseBody []byte) bool {
-	if status != http.StatusBadRequest || !json.Valid(responseBody) {
+	if status != http.StatusBadRequest {
+		return false
+	}
+	return isConvertedResponsesInputStringRejectionBody(responseBody)
+}
+
+// isConvertedResponsesInputStringRejectionBody 只看报文体识别结构化 input
+// 拒绝（不含状态码约束）。部分上游对能力未知的账号以 404 返回同类拒绝，
+// 降级分支需要单独识别这一形态；模型/资源类 404 不在此列。
+func isConvertedResponsesInputStringRejectionBody(responseBody []byte) bool {
+	if !json.Valid(responseBody) {
 		return false
 	}
 	envelope := gjson.ParseBytes(responseBody)
@@ -949,8 +961,8 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 
 	chatResp := apicompat.ResponsesToChatCompletions(finalResponse, originalModel)
 
-	if s.responseHeaderFilter != nil {
-		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	if filter := s.openAITextHeaderFilter(account); filter != nil {
+		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, filter)
 	}
 	// 非流式响应必须为标准 JSON。上游被强制流式，其响应头 Content-Type 为
 	// text/event-stream，会经 WriteFilteredHeaders 透传进来；而 c.JSON 走 Gin 的
@@ -1066,7 +1078,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	requestBodyLen int,
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
-	writeStreamHeaders := s.newStreamHeaderWriter(c, resp.Header)
+	writeStreamHeaders := newOpenAIStreamHeaderWriter(c, resp.Header, s.openAITextHeaderFilter(account))
 
 	state := apicompat.NewResponsesEventToChatState()
 	state.Model = originalModel

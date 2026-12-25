@@ -182,6 +182,9 @@ func RegisterUserRoutes(
 			tickets.GET("", h.SupportTicket.List)
 			tickets.POST("", h.SupportTicket.Create)
 			tickets.GET("/summary", h.SupportTicket.Summary)
+			tickets.POST("/attachments", h.SupportTicket.UploadAttachment)
+			tickets.GET("/attachments/:attachmentId", h.SupportTicket.AttachmentContent)
+			tickets.DELETE("/attachments/:attachmentId", h.SupportTicket.DeleteAttachment)
 			tickets.GET("/:id", h.SupportTicket.Get)
 			tickets.POST("/:id/messages", h.SupportTicket.Reply)
 			tickets.POST("/:id/close", h.SupportTicket.Close)
@@ -236,6 +239,7 @@ func RegisterUserRoutes(
 			self.GET("/items/:id", h.PelicanShowcase.SelfList)
 			self.GET("/mine", h.PelicanShowcase.SelfMine)
 			self.GET("/mine/:id", h.PelicanShowcase.SelfMine)
+			self.PUT("/mine/:id/visibility", panelRateLimiter.Heavy(), h.PelicanShowcase.SelfVisibility)
 		}
 
 		// V2 passive views require feature on + mode=v2.

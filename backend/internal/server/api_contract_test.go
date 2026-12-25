@@ -814,6 +814,20 @@ func TestAPIContracts(t *testing.T) {
 				"data": {
 					"registration_enabled": true,
 					"login_rate_limit_enabled": true,
+					"email_code_protection_revision": "0",
+					"email_code_protection": {
+						"enabled": false,
+						"window_minutes": 10,
+						"ip_max": 20,
+						"user_max": 8,
+						"email_max": 4,
+						"ip_distinct_max": 8,
+						"user_distinct_max": 4,
+						"cooldown_seconds": 60,
+						"user_block_minutes": 15,
+						"shared_per_minute": 60,
+						"reserve_per_minute": 5
+					},
 					"registration_ip_limit_enabled": true,
 					"email_verify_enabled": false,
 					"registration_email_suffix_whitelist": [],
@@ -852,6 +866,7 @@ func TestAPIContracts(t *testing.T) {
 					"turnstile_enabled": true,
 					"turnstile_site_key": "site-key",
 					"turnstile_secret_key_configured": true,
+					"turnstile_login_exempt_threshold": 100,
 					"tencent_captcha_enabled": false,
 					"tencent_captcha_app_id": "",
 					"tencent_captcha_app_secret_key_configured": false,
@@ -1118,6 +1133,8 @@ func TestAPIContracts(t *testing.T) {
 					"payment_balance_recharge_multiplier": 0,
 					"payment_subscription_usd_to_cny_rate": 0,
 					"payment_recharge_fee_rate": 0,
+					"payment_recharge_fee_waiver_min": 0,
+					"payment_usdt_recharge_fee_waiver_min": 0,
 					"payment_recharge_bonus_tiers": [],
 					"payment_recharge_bonus_mode": "bonus",
 					"payment_recharge_bonus_notice": "",
@@ -1167,7 +1184,21 @@ func TestAPIContracts(t *testing.T) {
 					"support_ticket_config": {
 						"categories": ["账户与充值", "API 使用问题", "模型与渠道", "建议与反馈", "其他"],
 						"max_open_per_user": 5,
-						"notice": ""
+						"notice": "",
+						"min_account_age_days": 7,
+						"min_total_recharge": 500,
+						"max_message_chars": 10000,
+						"max_pending_user_messages": 5,
+						"violation_limit": 3,
+						"violation_window_hours": 24,
+						"temp_ban_hours": 24,
+						"attachment_max_size_mb": 5,
+						"attachment_max_per_message": 4,
+						"ai_review": {
+							"enabled": false,
+							"group_id": 0,
+							"model": ""
+						}
 					},
 					"prism_browser_enabled": false,
 					"prism_browser_base_url": "http://127.0.0.1:8319/v1",
@@ -1247,6 +1278,20 @@ func TestAPIContracts(t *testing.T) {
 				"data": {
 					"registration_enabled": true,
 					"login_rate_limit_enabled": true,
+					"email_code_protection_revision": "0",
+					"email_code_protection": {
+						"enabled": false,
+						"window_minutes": 10,
+						"ip_max": 20,
+						"user_max": 8,
+						"email_max": 4,
+						"ip_distinct_max": 8,
+						"user_distinct_max": 4,
+						"cooldown_seconds": 60,
+						"user_block_minutes": 15,
+						"shared_per_minute": 60,
+						"reserve_per_minute": 5
+					},
 					"registration_ip_limit_enabled": true,
 					"email_verify_enabled": false,
 					"registration_email_suffix_whitelist": [],
@@ -1286,6 +1331,7 @@ func TestAPIContracts(t *testing.T) {
 					"turnstile_enabled": false,
 					"turnstile_site_key": "",
 					"turnstile_secret_key_configured": false,
+					"turnstile_login_exempt_threshold": 100,
 					"tencent_captcha_enabled": false,
 					"tencent_captcha_app_id": "",
 					"tencent_captcha_app_secret_key_configured": false,
@@ -1516,6 +1562,8 @@ func TestAPIContracts(t *testing.T) {
 					"payment_balance_recharge_multiplier": 0,
 					"payment_subscription_usd_to_cny_rate": 0,
 					"payment_recharge_fee_rate": 0,
+					"payment_recharge_fee_waiver_min": 0,
+					"payment_usdt_recharge_fee_waiver_min": 0,
 					"payment_recharge_bonus_tiers": [],
 					"payment_recharge_bonus_mode": "bonus",
 					"payment_recharge_bonus_notice": "",
@@ -1564,7 +1612,21 @@ func TestAPIContracts(t *testing.T) {
 					"support_ticket_config": {
 						"categories": ["账户与充值", "API 使用问题", "模型与渠道", "建议与反馈", "其他"],
 						"max_open_per_user": 5,
-						"notice": ""
+						"notice": "",
+						"min_account_age_days": 7,
+						"min_total_recharge": 500,
+						"max_message_chars": 10000,
+						"max_pending_user_messages": 5,
+						"violation_limit": 3,
+						"violation_window_hours": 24,
+						"temp_ban_hours": 24,
+						"attachment_max_size_mb": 5,
+						"attachment_max_per_message": 4,
+						"ai_review": {
+							"enabled": false,
+							"group_id": 0,
+							"model": ""
+						}
 					},
 					"prism_browser_enabled": false,
 					"prism_browser_base_url": "http://127.0.0.1:8319/v1",
