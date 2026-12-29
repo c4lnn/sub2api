@@ -79,7 +79,10 @@ jobs:
         shell: bash
         run: |
           git worktree add --detach "$BASELINE_DIR" "$BASELINE_SHA"
-          # Use the baseline's own lockfile even when the candidate updates dependencies.
+          # Each side installs from its own lockfile; record whether they differ.
+          for file in package.json pnpm-lock.yaml; do
+            diff -qs "frontend/$file" "$BASELINE_DIR/frontend/$file" || test "$?" -eq 1
+          done > "$EVIDENCE_DIR/dependencies.txt"
           pnpm --dir "$BASELINE_DIR/frontend" install --prefer-offline --frozen-lockfile --ignore-scripts
           npm install --prefix "$RUNNER_TEMP/issue1306-browser" --no-save --ignore-scripts playwright@1.56.1
           node "$PLAYWRIGHT_ROOT/cli.js" install --with-deps chromium

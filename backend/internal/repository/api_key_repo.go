@@ -201,12 +201,15 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 				group.FieldStatus,
 				group.FieldSubscriptionType,
 				group.FieldRateMultiplier,
+				group.FieldSubsiteDistributable,
+				group.FieldSubsiteMinRateMultiplier,
 				group.FieldDailyLimitUsd,
 				group.FieldWeeklyLimitUsd,
 				group.FieldMonthlyLimitUsd,
 				group.FieldAllowImageGeneration,
 				group.FieldAllowBatchImageGeneration,
 				group.FieldImageCountBilling,
+				group.FieldAPIFormats,
 				group.FieldImageRateIndependent,
 				group.FieldImageRateMultiplier,
 				group.FieldImagePrice1k,
@@ -590,6 +593,7 @@ func (r *apiKeyRepository) ListTeamKeyPage(ctx context.Context, id int64, onlyUs
 		u.Select(user.FieldID, user.FieldUsername)
 	}).WithGroup(func(g *dbent.GroupQuery) {
 		g.Select(group.FieldID, group.FieldName, group.FieldPlatform, group.FieldRateMultiplier,
+			group.FieldSubsiteDistributable, group.FieldSubsiteMinRateMultiplier,
 			group.FieldSubscriptionType, group.FieldAllowMessagesDispatch)
 	}).Order(dbent.Desc(apikey.FieldID)).Offset(p.Offset()).Limit(p.Limit()).
 		Select(apikey.FieldID, apikey.FieldTeamID, apikey.FieldUserID, apikey.FieldGroupID, apikey.FieldName,
@@ -1190,6 +1194,7 @@ func userEntityToService(u *dbent.User) *service.User {
 		PasswordHash:               u.PasswordHash,
 		Role:                       u.Role,
 		SubsiteID:                  u.SubsiteID,
+		SupplierID:                 u.SupplierID,
 		Balance:                    u.Balance,
 		FrozenBalance:              u.FrozenBalance,
 		Concurrency:                u.Concurrency,
@@ -1237,6 +1242,8 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		I18n:                            g.I18n,
 		Platform:                        g.Platform,
 		RateMultiplier:                  g.RateMultiplier,
+		SubsiteDistributable:            g.SubsiteDistributable,
+		SubsiteMinRateMultiplier:        g.SubsiteMinRateMultiplier,
 		IsExclusive:                     g.IsExclusive,
 		Status:                          g.Status,
 		Hydrated:                        true,
@@ -1248,6 +1255,7 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		AllowImageGeneration:            g.AllowImageGeneration,
 		AllowBatchImageGeneration:       g.AllowBatchImageGeneration,
 		ImageCountBilling:               g.ImageCountBilling,
+		APIFormats:                      g.APIFormats,
 		ImageRateIndependent:            g.ImageRateIndependent,
 		ImageRateMultiplier:             g.ImageRateMultiplier,
 		ImagePrice1K:                    g.ImagePrice1k,
