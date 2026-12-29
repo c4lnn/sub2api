@@ -175,7 +175,7 @@ func (s *OpenAIGatewayService) codexProbeProxy(ctx context.Context, account *Acc
 		}
 		return bound, nil
 	}
-	if account.RequireInitialProxy() {
+	if account.RequiresFixedEgress() {
 		return resolveInitialProxy(ctx, account, s.proxyRepo)
 	}
 	return openAIAccountProxyURL(account), nil

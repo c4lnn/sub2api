@@ -190,6 +190,27 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 	// base 取值同源（GetAnthropicProtocolBaseURL / GetBaseURL 协议化解析），仅
 	// 实际上游为 ollama.com 且映射后出站模型为 DeepSeek 系时压到 cap，详见 helper 注释。
 	body = clampOllamaCloudAnthropicMessagesMaxTokens(account, anthropicBase, body)
+	if ctx != nil && IsCNProvider(account.Platform) {
+		if _, bound := ctx.Value(openAIReasoningEffortPolicyContextKey{}).(openAIReasoningEffortPolicy); bound {
+			messages := c != nil && c.Request != nil && strings.HasSuffix(c.Request.URL.Path, "/messages")
+			hasEffort := strings.TrimSpace(gjson.GetBytes(body, "output_config.effort").String()) != ""
+			if messages && hasEffort {
+				if normalized, changed := NormalizeGLM53AnthropicThinking(body, modelID); changed {
+					body = normalized
+				}
+			}
+			capped, _, policyErr := applyFinalOpenAIReasoningEffortCeiling(ctx, account, body, modelID)
+			if policyErr != nil {
+				return nil, nil, policyErr
+			}
+			body = capped
+			if messages && !hasEffort {
+				if normalized, changed := NormalizeGLM53AnthropicThinking(body, modelID); changed {
+					body = normalized
+				}
+			}
+		}
+	}
 
 	setAnthropicToolMarkupScope(c, account, modelID, body)
 	upstreamCtx := withNonStreamUpstreamDrain(ctx, reqStream)
@@ -522,13 +543,13 @@ func defaultAPIKeyBetaHeader(body []byte) string {
 
 // The legacy streaming beta is incompatible with the stable computer and
 // browser toolsets. The per-tool eager_input_streaming field remains available.
-// Applies to Sonnet 5.5 and Haiku 5.5, which share the computer_toolset_20260801
+// Applies to Opus/Sonnet 5.6, Sonnet 5.5 and Haiku 5.5 with the computer_toolset_20260801
 // / browser_toolset_20260801 toolsets (Haiku 5.5 migration guide).
 func filterSonnet55ToolsetBeta(header string, body []byte, modelID string) string {
 	if at := strings.IndexByte(modelID, '@'); at >= 0 {
 		modelID = modelID[:at] // Vertex's dated model ID
 	}
-	if !claude.IsSonnet55(modelID) && !claude.IsHaiku55(modelID) {
+	if !claude.IsSonnet55(modelID) && !claude.IsHaiku55(modelID) && claude.Claude56ModelID(modelID) == "" {
 		return header
 	}
 	tools := gjson.GetBytes(body, "tools")
@@ -1098,11 +1119,22 @@ func truncateForLog(b []byte, maxBytes int) string {
 	return s
 }
 
+// 本机 IPv6 只能在当前主机绑定，不能作为 proxy 参数交给远端中继。
+func (a *Account) anthropicTransportProxyURL() string {
+	if a.ProxyID == nil || a.Proxy == nil {
+		return ""
+	}
+	if !a.Proxy.IsNativeIPv6() && a.IsCustomBaseURLEnabled() && a.GetCustomBaseURL() != "" {
+		return ""
+	}
+	return a.Proxy.URL()
+}
+
 // buildCustomRelayURL 构建自定义中继转发 URL
 // 在 path 后附加 beta=true 和可选的 proxy 查询参数
 func (s *GatewayService) buildCustomRelayURL(baseURL, path string, account *Account) string {
 	u := strings.TrimRight(baseURL, "/") + path + "?beta=true"
-	if account.ProxyID != nil && account.Proxy != nil {
+	if account.ProxyID != nil && account.Proxy != nil && !account.Proxy.IsNativeIPv6() {
 		proxyURL := account.Proxy.URL()
 		if proxyURL != "" {
 			u += "&proxy=" + url.QueryEscape(proxyURL)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -300,6 +301,18 @@ func TestUserAndObserverUsageKeepBillingTierWithoutTierObservations(t *testing.T
 				require.NotContains(t, rec.Body.String(), "upstream_response_service_tier")
 			}
 		})
+	}
+}
+
+func TestUserUsageListNamesPriceRules(t *testing.T) {
+	label, token, perRequest := "Night discount", string(service.BillingModeToken), string(service.BillingModePerRequest)
+	for mode, shown := range map[*string]bool{&token: true, &perRequest: false, nil: false} {
+		repo := &userUsageRepoCapture{listRows: []service.UsageLog{{UserID: 42, Model: "gpt-5", BillingTier: &label, BillingMode: mode}}}
+		rec := httptest.NewRecorder()
+		newUserUsageRequestTypeTestRouter(repo).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/usage", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, shown, strings.Contains(rec.Body.String(), `"price_rules":"Night discount"`))
+		require.NotContains(t, rec.Body.String(), "billing_tier")
 	}
 }
 
